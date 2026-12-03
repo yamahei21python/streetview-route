@@ -1,0 +1,530 @@
+"""U-planner のテスト。ネットワークなし。全依存は fake。"""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from svr.core.errors import BudgetExceeded, ConfigError, StorageError
+from svr.core.planner import Planner
+from svr.core.types import (
+    DensityConfig,
+    ImageParams,
+    LegGeometry,
+    Place,
+    PlanResult,
+    ProbeResult,
+    RouteGeometry,
+    SamplePoint,
+)
+
+M_PER_DEG = 111_320.0
+
+
+def lng_of(x_m: float) -> float:
+    return x_m / M_PER_DEG
+
+
+def x_of(lng: float) -> float:
+    return lng * M_PER_DEG
+
+
+def pt(x_m: float) -> tuple[float, float]:
+    return (0.0, lng_of(x_m))
+
+
+def make_route(total_m: float = 600.0) -> RouteGeometry:
+    leg = LegGeometry(points=(pt(0.0), pt(total_m)), distance_m=total_m, maneuver_points=(pt(0.0),))
+    return RouteGeometry(
+        legs=(leg,), travel_mode="WALK", total_distance_m=total_m, traffic_model="TRAFFIC_FREE"
+    )
+
+
+class FakeGeo:
+    def decode_polyline(self, encoded: str) -> list[tuple[float, float]]:
+        raise NotImplementedError
+
+    def cumulative_distances(self, points):
+        out = [0.0]
+        for a, b in zip(points, points[1:]):
+            out.append(out[-1] + self.distance_m(a, b))
+        return out
+
+    def distance_m(self, a, b) -> float:
+        return math.hypot((a[0] - b[0]) * M_PER_DEG, (a[1] - b[1]) * M_PER_DEG)
+
+    def bearing_deg(self, a, b) -> float:
+        return 90.0
+
+    def point_at_distance(self, points, cumulative, distance_m):
+        if len(points) == 1:
+            raise ValueError("1 点では heading が決まらない")
+        d = max(cumulative[0], min(distance_m, cumulative[-1]))
+        for i in range(len(cumulative) - 1):
+            if cumulative[i] <= d <= cumulative[i + 1]:
+                span = cumulative[i + 1] - cumulative[i]
+                t = 0.0 if span == 0 else (d - cumulative[i]) / span
+                lat = points[i][0] + (points[i + 1][0] - points[i][0]) * t
+                lng = points[i][1] + (points[i + 1][1] - points[i][1]) * t
+                return (lat, lng), 90.0
+        return points[-1], 90.0
+
+
+class FakeRoutes:
+    def __init__(self, route: RouteGeometry, probe) -> None:
+        self.route = route
+        self._probe = probe
+        self.probe_calls: list[tuple[float, float]] = []
+        self.build_calls: list[str] = []
+        self.compute_calls: list[dict] = []
+
+    def compute_route(self, origin, destination, intermediates, travel_mode, traffic_model):
+        self.compute_calls.append(
+            {
+                "origin": origin,
+                "destination": destination,
+                "intermediates": list(intermediates),
+                "travel_mode": travel_mode,
+                "traffic_model": traffic_model,
+            }
+        )
+        return self.route
+
+    def probe_image_availability(self, lat, lng, params: ImageParams) -> ProbeResult:
+        self.probe_calls.append((round(lat, 7), round(lng, 7)))
+        return self._probe(lat, lng)
+
+    def build_image_url(self, sample: SamplePoint, params: ImageParams) -> str:
+        self.build_calls.append(sample.pano_id or "")
+        return f"https://example.test/{sample.pano_id}"
+
+
+class FakeGuard:
+    """R1-3: check_and_raise は予約（used を増やさない）。record は実取得時だけ。"""
+
+    def __init__(self, limit: int | None = None) -> None:
+        self.limit = limit
+        self.used = 0
+        self.records: list[tuple[str, int]] = []
+        self.checks: list[tuple[str, int]] = []
+
+    def check_and_raise(self, kind: str = "image", n: int = 1) -> None:
+        self.checks.append((kind, n))
+        if self.limit is not None and self.used + n > self.limit:
+            raise BudgetExceeded(
+                "予算超過", kind=kind, used=self.used, limit=self.limit, window="day"
+            )
+
+    def record(self, kind: str = "image", n: int = 1) -> None:
+        self.used += n
+        self.records.append((kind, n))
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.probes: dict[tuple, ProbeResult] = {}
+        self.plans: dict[str, PlanResult] = {}
+        self.get_calls = 0
+        self.save_calls = 0
+        self.plan_loads = 0
+        self.plan_saves = 0
+
+    @staticmethod
+    def _key(lat: float, lng: float, params: ImageParams) -> tuple:
+        return (round(lat, 5), round(lng, 5), params.radius_m, params.source)
+
+    def load_probe(self, lat, lng, params):
+        self.get_calls += 1
+        return self.probes.get(self._key(lat, lng, params))
+
+    def save_probe(self, lat, lng, params, result):
+        self.save_calls += 1
+        self.probes[self._key(lat, lng, params)] = result
+
+    @staticmethod
+    def plan_cache_key(
+        origin, destination, intermediates, travel_mode, traffic_model, density, image_params
+    ) -> str:
+        # 実 store と同じ「入力だけ」で決める（pano_id は入れない）
+        return repr(
+            (
+                origin,
+                destination,
+                tuple(intermediates),
+                travel_mode,
+                traffic_model,
+                density,
+                image_params,
+            )
+        )
+
+    def save_plan(self, key, result):
+        self.plan_saves += 1
+        self.plans[key] = result
+
+    def load_plan(self, key):
+        self.plan_loads += 1
+        return self.plans.get(key)
+
+
+class BrokenPlanStore(FakeStore):
+    """plan 読み取りだけ失敗する store。黙って再生成しないことの検証用。"""
+
+    def load_plan(self, key):
+        self.plan_loads += 1
+        raise StorageError("plan cache を読めない")
+
+
+def fake_samples(route: RouteGeometry, density: DensityConfig, geo: FakeGeo) -> list[SamplePoint]:
+    """leg ごとに interval_m 間隔で点を作る（0 は maneuver）。"""
+    out: list[SamplePoint] = []
+    offset = 0.0
+    for leg in route.legs:
+        cumulative = geo.cumulative_distances(leg.points)
+        length = cumulative[-1]
+        distances = [0.0]
+        d = density.interval_m
+        while d < length - 1e-9:
+            distances.append(d)
+            d += density.interval_m
+        for local in distances:
+            (lat, lng), heading = geo.point_at_distance(leg.points, cumulative, local)
+            out.append(
+                SamplePoint(
+                    index=-1,
+                    distance_m=offset + local,
+                    lat=lat,
+                    lng=lng,
+                    heading_deg=heading,
+                    kind="maneuver" if local == 0.0 else "interval",
+                )
+            )
+        offset += length
+    out.sort(key=lambda s: s.distance_m)
+    for i, s in enumerate(out):
+        s.index = i
+    return out
+
+
+def half_offset_samples(
+    route: RouteGeometry, density: DensityConfig, geo: FakeGeo
+) -> list[SamplePoint]:
+    """interval の半分だけずらした格子。間隔を詰めると前の点を踏まない。"""
+    out: list[SamplePoint] = []
+    offset = 0.0
+    for leg in route.legs:
+        cumulative = geo.cumulative_distances(leg.points)
+        length = cumulative[-1]
+        distances = [0.0]
+        d = density.interval_m / 2.0
+        while d < length - 1e-9:
+            distances.append(d)
+            d += density.interval_m
+        for local in distances:
+            (lat, lng), heading = geo.point_at_distance(leg.points, cumulative, local)
+            out.append(
+                SamplePoint(
+                    index=-1,
+                    distance_m=offset + local,
+                    lat=lat,
+                    lng=lng,
+                    heading_deg=heading,
+                    kind="maneuver" if local == 0.0 else "interval",
+                )
+            )
+        offset += length
+    out.sort(key=lambda s: s.distance_m)
+    for i, s in enumerate(out):
+        s.index = i
+    return out
+
+
+PARAMS = ImageParams()
+DENSITY = DensityConfig(
+    interval_m=100.0,
+    target_images=6,
+    min_interval_m=40.0,
+    max_images=100,
+    hole_retry_rounds=2,
+)
+CONFIG = {"route": {"traffic_model": "TRAFFIC_FREE"}}
+ORIGIN = Place(label="A", lat=0.0, lng=0.0)
+DEST = Place(label="B", lat=0.0, lng=1.0)
+
+
+def probe_window(lat: float, lng: float) -> ProbeResult:
+    """50 m 直近だけ欠測する細い穴。格子をずらすと当たらない。"""
+    x = x_of(lng)
+    if 45.0 <= x <= 55.0:
+        return ProbeResult(found=False, raw_status="ZERO_RESULTS")
+    nearest = round(x / 5.0) * 5.0
+    return ProbeResult(
+        found=True,
+        pano_id=f"w{int(nearest)}",
+        pano_lat=lat,
+        pano_lng=lng_of(nearest),
+        captured_date="2024-01",
+        raw_status="OK",
+    )
+
+
+def probe_all_found(lat: float, lng: float) -> ProbeResult:
+    nearest = round(x_of(lng) / 5.0) * 5.0
+    return ProbeResult(
+        found=True,
+        pano_id=f"p{int(nearest)}",
+        pano_lat=lat,
+        pano_lng=lng_of(nearest),
+        captured_date="2024-01",
+        raw_status="OK",
+    )
+
+
+def probe_none(lat: float, lng: float) -> ProbeResult:
+    return ProbeResult(found=False, raw_status="ZERO_RESULTS")
+
+
+def probe_shared(lat: float, lng: float) -> ProbeResult:
+    return ProbeResult(
+        found=True, pano_id="shared", pano_lat=lat, pano_lng=lng, raw_status="OK"
+    )
+
+
+def probe_far(lat: float, lng: float) -> ProbeResult:
+    return ProbeResult(
+        found=True,
+        pano_id=f"far{round(x_of(lng))}",
+        pano_lat=lat,
+        pano_lng=lng_of(x_of(lng) + 80.0),
+        captured_date="2024-01",
+        raw_status="OK",
+    )
+
+
+def build(probe, *, guard=None, store=None, route=None, sample_builder=fake_samples):
+    routes = FakeRoutes(route or make_route(), probe)
+    guard = guard or FakeGuard()
+    store = store or FakeStore()
+    planner = Planner(
+        routes=routes,
+        geo=FakeGeo(),
+        guard=guard,
+        store=store,
+        config=CONFIG,
+        sample_builder=sample_builder,
+    )
+    return planner, routes, guard, store
+
+
+# ---------------------------------------------------------------- 基本
+
+
+def test_estimated_images_matches_target() -> None:
+    planner, routes, guard, _ = build(probe_all_found)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert isinstance(result, PlanResult)
+    assert len(result.samples) == 6
+    assert result.estimated_images == 6
+    assert result.estimated_images == DENSITY.target_images
+    assert result.dropped == 0
+    assert result.rounds_used == 0
+    assert [s.index for s in result.samples] == list(range(6))
+    assert all(s.status == "ok" for s in result.samples)
+    assert all(s.image_url and s.image_url.startswith("https://example.test/") for s in result.samples)
+    # R1-3: plan は予約だけ。record は実取得側の仕事
+    assert guard.checks == [("image", 6)]
+    assert guard.used == 0
+    assert guard.records == []
+    assert len(routes.build_calls) == 6
+    assert routes.compute_calls[0]["traffic_model"] == "TRAFFIC_FREE"
+
+
+def test_pano_id_duplicates_are_marked() -> None:
+    planner, _, guard, _ = build(probe_shared)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    ok = [s for s in result.samples if s.status == "ok"]
+    dup = [s for s in result.samples if s.status == "duplicate"]
+    assert len(ok) == 1
+    assert len(dup) == 5
+    assert result.estimated_images == 1
+    assert all(s.skip_reason for s in dup)
+    assert all("shared" in (s.skip_reason or "") for s in dup)
+    # 重複は取得対象外。予約は ok の 1 枚ぶんだけ
+    assert guard.checks == [("image", 1)]
+    assert guard.used == 0
+
+
+def test_hole_by_offset_has_reason() -> None:
+    planner, _, _, _ = build(probe_far)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert result.samples
+    assert all(s.status == "hole" for s in result.samples)
+    assert all(s.skip_reason and "離れている" in s.skip_reason for s in result.samples)
+    assert result.estimated_images == 0
+
+
+# ---------------------------------------------------------------- 穴適応
+
+
+def test_hole_is_covered_by_one_retry() -> None:
+    planner, routes, _, _ = build(probe_window, sample_builder=half_offset_samples)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert result.rounds_used == 1
+    assert result.rounds_used <= DENSITY.hole_retry_rounds
+    assert not [s for s in result.samples if s.status == "hole"]
+    assert result.estimated_images == len(result.samples)
+    assert any("穴が" in w for w in result.warnings) is False
+
+    # 穴の両側に新しい ok 点が足されている
+    ok_x = sorted(x_of(s.lng) for s in result.samples if s.status == "ok")
+    assert any(25.0 <= x <= 45.0 for x in ok_x)
+    assert any(55.0 <= x <= 75.0 for x in ok_x)
+
+    # 新しい点だけを probe（既出座標を二度撃たない）
+    assert len(routes.probe_calls) == len(set(routes.probe_calls))
+
+
+def test_hole_retry_is_capped_and_keeps_reasons() -> None:
+    planner, routes, _, _ = build(probe_none)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert result.rounds_used == DENSITY.hole_retry_rounds
+    assert all(s.status == "hole" for s in result.samples)
+    assert all(s.skip_reason for s in result.samples)
+    assert result.estimated_images == 0
+    assert any("穴が" in w for w in result.warnings)
+    assert len(routes.probe_calls) == len(set(routes.probe_calls))
+    # 間隔が下限を割らない
+    assert len(result.samples) > 6
+
+
+def test_rounds_never_exceed_limit() -> None:
+    density = DensityConfig(
+        interval_m=100.0,
+        target_images=6,
+        min_interval_m=10.0,
+        max_images=100,
+        hole_retry_rounds=1,
+    )
+    planner, _, _, _ = build(probe_none)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", density, PARAMS)
+    assert result.rounds_used == 1
+
+
+# ---------------------------------------------------------------- probe cache
+
+
+def test_probe_cache_hit_across_plans() -> None:
+    store = FakeStore()
+    planner, routes, _, _ = build(probe_all_found, store=store)
+    planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    first_calls = len(routes.probe_calls)
+    assert first_calls == 6
+    assert store.save_calls == 6
+    assert store.plan_saves == 1
+
+    planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert len(routes.probe_calls) == first_calls  # 2 回目は cache だけで済む
+    assert store.get_calls > 0
+    assert store.plan_loads >= 2
+
+
+def test_probe_cache_can_be_disabled() -> None:
+    store = FakeStore()
+    planner, routes, _, _ = build(probe_all_found, store=store)
+    planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS, probe_cache=False)
+    calls_after_first = len(routes.probe_calls)
+    planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS, probe_cache=False)
+    assert len(routes.probe_calls) == calls_after_first * 2
+    assert store.save_calls == 0
+    assert store.plan_loads == 0
+    assert store.plan_saves == 0
+
+
+# ---------------------------------------------------------------- plan cache
+
+
+def test_plan_cache_hit_skips_route_and_probe() -> None:
+    store = FakeStore()
+    planner, routes, _, _ = build(probe_all_found, store=store)
+
+    first = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert len(routes.compute_calls) == 1
+    probe_calls = len(routes.probe_calls)
+
+    second = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert len(routes.compute_calls) == 1  # computeRoutes を撃たない
+    assert len(routes.probe_calls) == probe_calls  # metadata も撃たない
+    assert second.estimated_images == first.estimated_images
+    assert [s.image_url for s in second.samples] == [s.image_url for s in first.samples]
+    assert store.plan_saves == 1
+
+
+def test_plan_cache_key_changes_with_density() -> None:
+    store = FakeStore()
+    planner, routes, _, _ = build(probe_all_found, store=store)
+    planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    other = DensityConfig(
+        interval_m=80.0,
+        target_images=4,
+        min_interval_m=40.0,
+        max_images=100,
+        hole_retry_rounds=2,
+    )
+    planner.plan(ORIGIN, DEST, [], "WALK", other, PARAMS)
+    assert len(routes.compute_calls) == 2  # 別条件は cache miss
+    assert store.plan_saves == 2
+
+
+def test_plan_read_failure_propagates() -> None:
+    store = BrokenPlanStore()
+    planner, routes, _, _ = build(probe_all_found, store=store)
+    with pytest.raises(StorageError):
+        planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    # 黙って再生成しない
+    assert routes.compute_calls == []
+    assert routes.probe_calls == []
+    assert store.plan_saves == 0
+
+
+# ---------------------------------------------------------------- 予算
+
+
+def test_budget_exceeded_propagates() -> None:
+    guard = FakeGuard(limit=3)
+    planner, _, _, _ = build(probe_all_found, guard=guard)
+    with pytest.raises(BudgetExceeded) as excinfo:
+        planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    # 予約で落ちる。estimated 6 枚ぶんを一度に要求する
+    assert guard.checks == [("image", 6)]
+    assert excinfo.value.limit == 3
+    assert excinfo.value.used == 0
+    assert guard.used == 0
+    assert guard.records == []
+
+
+def test_budget_exceeded_does_not_save_plan() -> None:
+    store = FakeStore()
+    planner, _, _, _ = build(probe_all_found, guard=FakeGuard(limit=0), store=store)
+    with pytest.raises(BudgetExceeded):
+        planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert store.plan_saves == 0
+    assert store.plans == {}
+
+
+def test_missing_traffic_model_raises_config_error() -> None:
+    routes = FakeRoutes(make_route(), probe_all_found)
+    planner = Planner(
+        routes=routes,
+        geo=FakeGeo(),
+        guard=FakeGuard(),
+        store=FakeStore(),
+        config={},
+        sample_builder=fake_samples,
+    )
+    with pytest.raises(ConfigError):
+        planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)

@@ -1,0 +1,26 @@
+[project]
+name = "streetview-route"
+version = "0.1.0"
+description = "Google マップで選んだ道のりの Street View 画像を順に取得する個人ツール"
+# Vercel の Python ランタイム既定に合わせる。ローカル 3.15 は使わない
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "httpx>=0.27",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["svr", "svr.core", "svr.api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,380 @@
+"""svr/config.py の検証。実 config.yaml が読めること + 欠落・型違い・禁止値・null 保持。"""
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from svr.config import (
+    budget_limits_from_config,
+    density_from_config,
+    image_params_from_config,
+    load_config,
+    pricing_from_config,
+    route_from_config,
+)
+from svr.core.errors import ConfigError
+from svr.core.types import DensityConfig, ImageParams
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REAL_CONFIG = REPO_ROOT / "config.yaml"
+
+
+def _base_cfg() -> dict:
+    return {
+        "route": {
+            "travel_mode_default": "WALK",
+            "traffic_model": "TRAFFIC_FREE",
+            "max_waypoints": 5,
+        },
+        "density": {
+            "interval_m": 100,
+            "target_images": 20,
+            "min_interval_m": 40,
+            "max_images": 100,
+            "hole_retry_rounds": 2,
+        },
+        "streetview": {
+            "size": "640x640",
+            "fov": 90,
+            "pitch": 0,
+            "radius_m": 50,
+            "source": "outdoor",
+            "heading": "route",
+            "return_error_code": True,
+        },
+        "budget": {
+            "images_per_day": 120,
+            "images_per_month": 600,
+            "state_path": "budget_state.json",
+        },
+        "pricing": {
+            "static_street_view_unit_usd": None,
+            "compute_routes_unit_usd": None,
+            "map_load_unit_usd": None,
+        },
+    }
+
+
+def _write(tmp_path: Path, cfg: dict) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------- 実 config
+
+
+def test_real_config_is_readable() -> None:
+    cfg = load_config(REAL_CONFIG)
+    assert isinstance(cfg, dict)
+    assert {"route", "density", "streetview", "budget", "pricing"} <= set(cfg)
+
+
+def test_real_config_density() -> None:
+    density = density_from_config(load_config(REAL_CONFIG))
+    assert density == DensityConfig(
+        interval_m=100.0,
+        target_images=20,
+        min_interval_m=40.0,
+        max_images=100,
+        hole_retry_rounds=2,
+    )
+
+
+def test_real_config_image_params() -> None:
+    params = image_params_from_config(load_config(REAL_CONFIG))
+    assert isinstance(params, ImageParams)
+    assert params.size == "640x640"
+    assert params.fov == 90
+    assert params.pitch == 0
+    assert params.radius_m == 50
+    assert params.source == "outdoor"
+    assert params.return_error_code is True
+
+
+def test_real_config_pricing_is_none() -> None:
+    pricing = pricing_from_config(load_config(REAL_CONFIG))
+    assert pricing == {
+        "static_street_view_unit_usd": None,
+        "compute_routes_unit_usd": None,
+        "map_load_unit_usd": None,
+    }
+    for value in pricing.values():
+        assert value is None  # 0.0 に化けていない
+
+
+def test_real_config_budget() -> None:
+    limits = budget_limits_from_config(load_config(REAL_CONFIG))
+    assert limits == {
+        "images_per_day": 120,
+        "images_per_month": 600,
+        "state_path": "budget_state.json",
+    }
+
+
+def test_real_config_route() -> None:
+    route = route_from_config(load_config(REAL_CONFIG))
+    assert route == {
+        "travel_mode_default": "WALK",
+        "traffic_model": "TRAFFIC_FREE",
+        "max_waypoints": 5,
+    }
+
+
+def test_load_config_accepts_str_path() -> None:
+    cfg = load_config(str(REAL_CONFIG))
+    assert "density" in cfg
+
+
+# ---------------------------------------------------------------- 欠落
+
+
+def test_missing_file_raises_with_path(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.yaml"
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(missing)
+    assert str(missing) in str(excinfo.value)
+
+
+def test_missing_section_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["density"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density" in str(excinfo.value)
+
+
+def test_missing_density_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["density"]["interval_m"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density.interval_m" in str(excinfo.value)
+
+
+def test_missing_pricing_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["pricing"]["compute_routes_unit_usd"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.compute_routes_unit_usd" in str(excinfo.value)
+
+
+def test_missing_budget_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["budget"]["state_path"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        budget_limits_from_config(load_config(path))
+    assert "budget.state_path" in str(excinfo.value)
+
+
+def test_missing_image_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["streetview"]["radius_m"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        image_params_from_config(load_config(path))
+    assert "streetview.radius_m" in str(excinfo.value)
+
+
+def test_missing_route_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["route"]["max_waypoints"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(path)
+    assert "route.max_waypoints" in str(excinfo.value)
+
+
+def test_top_level_not_mapping(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("- a\n- b\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_broken_yaml_raises_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("density: [\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+# ---------------------------------------------------------------- 型違い
+
+
+def test_string_for_number_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["density"]["interval_m"] = "100"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density.interval_m" in str(excinfo.value)
+
+
+def test_string_for_int_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["density"]["target_images"] = "20"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density.target_images" in str(excinfo.value)
+
+
+def test_bool_for_int_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["density"]["max_images"] = True
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density.max_images" in str(excinfo.value)
+
+
+def test_float_not_integer_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["density"]["hole_retry_rounds"] = 1.5
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        density_from_config(load_config(path))
+    assert "density.hole_retry_rounds" in str(excinfo.value)
+
+
+def test_string_for_text_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["streetview"]["size"] = 640
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        image_params_from_config(load_config(path))
+    assert "streetview.size" in str(excinfo.value)
+
+
+def test_non_bool_return_error_code_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["streetview"]["return_error_code"] = "true"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        image_params_from_config(load_config(path))
+    assert "streetview.return_error_code" in str(excinfo.value)
+
+
+def test_section_not_mapping_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["density"] = "100m"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError):
+        density_from_config(load_config(path))
+
+
+# ---------------------------------------------------------------- 禁止値
+
+
+def test_bad_travel_mode_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["route"]["travel_mode_default"] = "BIKE"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(path)
+    assert "route.travel_mode_default" in str(excinfo.value)
+
+
+def test_bad_traffic_model_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["route"]["traffic_model"] = "PESSIMISTIC"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        route_from_config(cfg)
+    assert "route.traffic_model" in str(excinfo.value)
+
+
+def test_drive_and_best_guess_accepted(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["route"]["travel_mode_default"] = "DRIVE"
+    cfg["route"]["traffic_model"] = "BEST_GUESS"
+    path = _write(tmp_path, cfg)
+    route = route_from_config(load_config(path))
+    assert route["travel_mode_default"] == "DRIVE"
+    assert route["traffic_model"] == "BEST_GUESS"
+
+
+def test_travel_mode_lowercase_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["route"]["travel_mode_default"] = "walk"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+# ---------------------------------------------------------------- pricing の null 保持
+
+
+def test_pricing_null_stays_none_after_load(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    path = _write(tmp_path, cfg)
+    loaded = load_config(path)
+    assert loaded["pricing"]["static_street_view_unit_usd"] is None
+    assert pricing_from_config(loaded)["static_street_view_unit_usd"] is None
+
+
+def test_pricing_number_becomes_float(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["pricing"]["static_street_view_unit_usd"] = 0.007
+    cfg["pricing"]["compute_routes_unit_usd"] = 5
+    path = _write(tmp_path, cfg)
+    pricing = pricing_from_config(load_config(path))
+    assert pricing["static_street_view_unit_usd"] == pytest.approx(0.007)
+    assert isinstance(pricing["static_street_view_unit_usd"], float)
+    assert pricing["compute_routes_unit_usd"] == 5.0
+    assert pricing["map_load_unit_usd"] is None
+
+
+def test_pricing_partial_null_preserved(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["pricing"]["static_street_view_unit_usd"] = 0.007
+    path = _write(tmp_path, cfg)
+    pricing = pricing_from_config(load_config(path))
+    assert pricing == {
+        "static_street_view_unit_usd": 0.007,
+        "compute_routes_unit_usd": None,
+        "map_load_unit_usd": None,
+    }
+
+
+def test_pricing_string_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["pricing"]["static_street_view_unit_usd"] = "0.007"
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.static_street_view_unit_usd" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------- 委譲事項
+
+
+def test_max_waypoints_not_enforced(tmp_path: Path) -> None:
+    # 経由地数の判定は client 側。ここでは max_waypoints の値自体を拒まない
+    cfg = _base_cfg()
+    cfg["route"]["max_waypoints"] = 0
+    path = _write(tmp_path, cfg)
+    route = route_from_config(load_config(path))
+    assert route["max_waypoints"] == 0
+
+
+def test_accessors_do_not_mutate_cfg(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    path = _write(tmp_path, cfg)
+    loaded = load_config(path)
+    before = copy.deepcopy(loaded)
+    density_from_config(loaded)
+    image_params_from_config(loaded)
+    pricing_from_config(loaded)
+    budget_limits_from_config(loaded)
+    route_from_config(loaded)
+    assert loaded == before

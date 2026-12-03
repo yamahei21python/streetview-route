@@ -1,0 +1,43 @@
+# 運用値はここに寄せる。コードにハードコードしない
+route:
+  travel_mode_default: WALK
+  # 既定は TRAFFIC_FREE: polyline を決定的にして cache を当てる
+  traffic_model: TRAFFIC_FREE
+  max_waypoints: 5
+
+density:
+  interval_m: 100
+  target_images: 20
+  min_interval_m: 40
+  max_images: 100
+  hole_retry_rounds: 2
+
+streetview:
+  size: 640x640
+  fov: 90
+  pitch: 0
+  radius_m: 50
+  source: outdoor
+  heading: route
+  return_error_code: true
+  # scale は Street View Static API に存在しない（持たない）
+
+budget:
+  images_per_day: 120
+  images_per_month: 600
+  state_path: budget_state.json
+
+pricing:
+  # 実測してから埋める。null のままなら見積に「単価不明」と出す
+  static_street_view_unit_usd: null
+  compute_routes_unit_usd: null
+  map_load_unit_usd: null
+
+cache:
+  backend_local: out/.cache
+  backend_prod: vercel_blob
+  probe_cache: true
+
+server:
+  host: 127.0.0.1
+  port: 8000
