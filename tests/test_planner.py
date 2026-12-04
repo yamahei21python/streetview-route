@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 
 from svr.core.errors import BudgetExceeded, ConfigError, StorageError
+from svr.core.imagery.base import ImageRef, PanoHit, ProviderError
 from svr.core.planner import Planner
 from svr.core.types import (
     DensityConfig,
@@ -130,29 +132,39 @@ class FakeStore:
         self.plan_saves = 0
 
     @staticmethod
-    def _key(lat: float, lng: float, params: ImageParams) -> tuple:
-        return (round(lat, 5), round(lng, 5), params.radius_m, params.source)
+    def _key(lat: float, lng: float, params: ImageParams, provider_id: str = "google_static") -> tuple:
+        return (provider_id, round(lat, 5), round(lng, 5), params.radius_m, params.source)
 
-    def load_probe(self, lat, lng, params):
+    def load_probe(self, lat, lng, params, *, provider_id="google_static"):
         self.get_calls += 1
-        return self.probes.get(self._key(lat, lng, params))
+        return self.probes.get(self._key(lat, lng, params, provider_id))
 
-    def save_probe(self, lat, lng, params, result):
+    def save_probe(self, lat, lng, params, result, *, provider_id="google_static"):
         self.save_calls += 1
-        self.probes[self._key(lat, lng, params)] = result
+        self.probes[self._key(lat, lng, params, provider_id)] = result
 
     @staticmethod
     def plan_cache_key(
-        origin, destination, intermediates, travel_mode, traffic_model, density, image_params
+        origin,
+        destination,
+        intermediates,
+        travel_mode,
+        traffic_model,
+        density,
+        image_params,
+        polyline_quality="HIGH_QUALITY",
+        *,
+        provider_id="google_static",
     ) -> str:
-        # 実 store と同じ「入力だけ」で決める（pano_id は入れない）
+        # 実 store と同じ「入力だけ」で決める（pano_id・traffic_model は入れない）
         return repr(
             (
                 origin,
                 destination,
                 tuple(intermediates),
                 travel_mode,
-                traffic_model,
+                polyline_quality,
+                provider_id,
                 density,
                 image_params,
             )
@@ -301,7 +313,16 @@ def probe_far(lat: float, lng: float) -> ProbeResult:
     )
 
 
-def build(probe, *, guard=None, store=None, route=None, sample_builder=fake_samples):
+def build(
+    probe,
+    *,
+    guard=None,
+    store=None,
+    route=None,
+    sample_builder=fake_samples,
+    config=None,
+    image_source=None,
+):
     routes = FakeRoutes(route or make_route(), probe)
     guard = guard or FakeGuard()
     store = store or FakeStore()
@@ -310,8 +331,9 @@ def build(probe, *, guard=None, store=None, route=None, sample_builder=fake_samp
         geo=FakeGeo(),
         guard=guard,
         store=store,
-        config=CONFIG,
+        config=config or CONFIG,
         sample_builder=sample_builder,
+        image_source=image_source,
     )
     return planner, routes, guard, store
 
@@ -480,6 +502,39 @@ def test_plan_cache_key_changes_with_density() -> None:
     assert store.plan_saves == 2
 
 
+def test_plan_cache_shared_between_traffic_models() -> None:
+    # B3: trafficModel は duration にだけ効く。key を分けると同じ route で 2 回課金になる
+    store = FakeStore()
+    planner_free, routes_free, _, _ = build(probe_all_found, store=store)
+    first = planner_free.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert len(routes_free.compute_calls) == 1
+
+    best_guess = {"route": {"traffic_model": "BEST_GUESS"}}
+    planner_best, routes_best, _, _ = build(probe_all_found, store=store, config=best_guess)
+    second = planner_best.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert routes_best.compute_calls == []  # 2 回目は plan cache だけで済む
+    assert len(routes_best.probe_calls) == 0
+    assert second.estimated_images == first.estimated_images
+
+
+def test_walk_warns_traffic_model_has_no_effect() -> None:
+    planner, _, _, _ = build(probe_all_found)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    warnings = [w for w in result.warnings if "trafficModel は効かない" in w]
+    assert len(warnings) == 1
+    assert "polyline は変わらない" in warnings[0]
+    assert "TRAFFIC_FREE" in warnings[0]
+
+
+def test_drive_has_no_traffic_model_warning() -> None:
+    planner, _, _, _ = build(probe_all_found)
+    result = planner.plan(ORIGIN, DEST, [], "DRIVE", DENSITY, PARAMS)
+
+    assert not [w for w in result.warnings if "trafficModel は効かない" in w]
+
+
 def test_plan_read_failure_propagates() -> None:
     store = BrokenPlanStore()
     planner, routes, _, _ = build(probe_all_found, store=store)
@@ -528,3 +583,115 @@ def test_missing_traffic_model_raises_config_error() -> None:
     )
     with pytest.raises(ConfigError):
         planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+
+# ---------------------------------------------------------------- provider の位置
+
+
+class GoogleWebLikeSource:
+    """google_web と同じ契約: pano 座標は metadata から来る（無いこともある）。"""
+
+    provider_id = "google_web"
+    license_id = "google-maps-tos"
+    reports_pano_position = False
+
+    def __init__(self, hit: PanoHit | None) -> None:
+        self.hit = hit
+        self.refs = 0
+        self._calls = 0
+        self.hits_seen: list[PanoHit | None] = []
+
+    def plan_probes(self, route, points):
+        if self.hit is None:
+            return [None for _ in points]
+        # 同じ panoid を返すと duplicate で落ちる。呼び出しごとに別 pano にする。
+        hits = []
+        for _point in points:
+            hits.append(replace(self.hit, pano_id=f"{self.hit.pano_id}-{self._calls}"))
+            self._calls += 1
+        return hits
+
+    def image_ref(self, point, hit, heading_deg):
+        self.refs += 1
+        self.hits_seen.append(hit)
+        pano_id = hit.pano_id if hit is not None else point.pano_id
+        return ImageRef(
+            url=f"https://example.test/{pano_id}", provider_id=self.provider_id
+        )
+
+    def attribution_for(self, hit):
+        return "Google Maps"
+
+    def pricing_view(self):
+        return {}
+
+
+def test_metadata_position_enables_radius_check() -> None:
+    # metadata が 80 m 先の pano を返した → radius 50 m を超えるので穴。
+    hit = PanoHit(pano_id="p0", lat=0.0, lng=lng_of(80.0), captured_date="2022-10")
+    planner, _, _, _ = build(probe_all_found, image_source=GoogleWebLikeSource(hit))
+
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    first = result.samples[0]
+    holes = [s for s in result.samples if s.status == "hole"]
+    assert holes
+    assert all("離れている" in (s.skip_reason or "") for s in holes)
+    assert any(s.status == "ok" for s in result.samples)
+    assert first.offset_m is not None
+
+
+def test_missing_metadata_position_skips_radius_check() -> None:
+    hit = PanoHit(pano_id="p0", lat=None, lng=None, captured_date=None)
+    planner, _, _, _ = build(probe_all_found, image_source=GoogleWebLikeSource(hit))
+
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert result.samples
+    assert all(s.status == "ok" for s in result.samples)
+    assert all(s.offset_m is None for s in result.samples)
+    assert all(s.captured_date is None for s in result.samples)
+
+
+def test_probe_cache_hit_rebuilds_url_without_live_hit() -> None:
+    # 2 run 目は別 Planner（_hits が空）。cache から pano_id を復元して URL を作る。
+    store = FakeStore()
+    first_src = GoogleWebLikeSource(PanoHit(pano_id="p", lat=None, lng=None))
+    planner1, _, _, _ = build(probe_all_found, image_source=first_src, store=store)
+    first = planner1.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert [s for s in first.samples if s.status == "ok"]
+    # plan cache を外す（probe cache だけ効いた状態を作る）
+    store.plans.clear()
+
+    second_src = GoogleWebLikeSource(None)
+    planner2, _, _, _ = build(probe_all_found, image_source=second_src, store=store)
+    second = planner2.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert second_src.refs > 0
+    assert all(hit is None for hit in second_src.hits_seen)
+    ok = [s for s in second.samples if s.status == "ok"]
+    assert ok
+    assert all(s.pano_id for s in ok)
+    assert all(s.image_url.endswith(f"/{s.pano_id}") for s in ok)
+
+
+class BadProbeSource(GoogleWebLikeSource):
+    def __init__(self, hits: list[PanoHit]) -> None:
+        super().__init__(None)
+        self._bad_hits = hits
+
+    def plan_probes(self, route, points):
+        return list(self._bad_hits)
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_probe_count_mismatch_is_provider_error(count: int) -> None:
+    hits = [PanoHit(pano_id=f"p{i}", lat=None, lng=None) for i in range(count)]
+    store = FakeStore()
+    planner, _, _, _ = build(
+        probe_all_found, image_source=BadProbeSource(hits), store=store
+    )
+
+    with pytest.raises(ProviderError):
+        planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+    assert store.save_calls == 0  # 契約違反の応答を cache しない

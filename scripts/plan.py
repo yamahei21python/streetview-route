@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""plan.py — 撮像計画 CLI（parse → wire → run → print だけ）。
-
-画像は取得しない。`plan.json` に「取得前の計画 URL」を書くだけ（課金なし。
-課金は M3 の実取得時）。ロジックは `svr` 側にあり、ここは組み立てと表示に専念する。
-
-key は env `SVR_SERVER_KEY` のみ（dotenv は使わない。`set -a; . ./.env` で流す）。
-
-終了コード:
-  0 生成成功（estimated_images == 0 でも成功。ただし warnings に理由を残す）
-  1 想定外
-  2 config / key / 引数（地点形式・経由地数・上書き値）
-  3 Routes / Street View の API エラー
-  4 画像予算の超過（予約時点）
-  5 cache / 出力の読み書き失敗
-"""
+"""plan.py — 撮像計画 CLI（parse → wire → run → print）。"""
 from __future__ import annotations
 
 import argparse
@@ -21,28 +7,32 @@ import json
 import re
 import sys
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import httpx
-
-# `python scripts/plan.py` をそのまま叩けるように。PYTHONPATH を外側に要求しない
+# スクリプト単体実行時にリポジトリルートを path に通す（変更・削除禁止）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import httpx
 
 from svr.api.routes_client import RoutesClientImpl
 from svr.api.streetview_client import StreetViewClientImpl
 from svr.config import (
+    PROVIDERS,
     budget_limits_from_config,
     density_from_config,
     image_params_from_config,
     load_config,
     pricing_from_config,
+    provider_from_config,
+    providers_from_config,
     route_from_config,
 )
 from svr.core.budget_guard import BudgetGuard
-from svr.core.env import DEFAULT_SERVER_KEY_ENV
+from svr.core.env import read_env
 from svr.core.errors import (
     BudgetExceeded,
     ConfigError,
@@ -51,11 +41,29 @@ from svr.core.errors import (
     StorageError,
     StreetViewError,
 )
-from svr.core.estimate import build_estimate, render_summary
+from svr.core.estimate import (
+    FREE_CAPS_KEY,
+    IMAGE_PRICE_KEY,
+    build_estimate,
+    render_summary,
+)
 from svr.core.geo import GeoMathImpl
+from svr.core.imagery.base import ImageSource, ProviderError
+from svr.core.imagery.google_static import GoogleStaticSource
+from svr.core.imagery.google_web import GoogleWebSource
+from svr.core.imagery.mapillary import MapillarySource
 from svr.core.planner import Planner
 from svr.core.store import PlanStore
-from svr.core.types import DensityConfig, Place, PlanResult
+from svr.core.types import (
+    DensityConfig,
+    ImageParams,
+    Place,
+    PlanResult,
+    ProbeResult,
+    RouteGeometry,
+    RoutesClient,
+    SamplePoint,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config.yaml"
@@ -66,7 +74,6 @@ TIMEOUT_S = 30.0
 SLUG_LIMIT = 40
 SLUG_FALLBACK = "route"
 
-# 座標の数値トークン。指数表記は受けない（"1e3,2e3" は住所として Routes に投げる）
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 _LAT_ABS_MAX = 90.0
 _LNG_ABS_MAX = 180.0
@@ -82,18 +89,52 @@ EXIT_STORAGE = 5
 
 
 class UsageError(Exception):
-    """引数・地点文字列の誤り。usage は出さず 1 行だけ出す。"""
+    """引数・地点文字列の誤り（usage を出さず 1 行で終了するため）。"""
 
 
-# ---------------------------------------------------------------- 地点 parse
+class RouteCallCounter:
+    """computeRoutes を実際に叩いた回数を数える委譲ラッパ。
+
+    plan cache hit なら 0 のまま。見積の route_call は「呼んだ回数」であって
+    「計画 1 件につき 1」ではない。
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._inner: RoutesClient | None = None
+
+    def attach(self, inner: RoutesClient) -> "RouteCallCounter":
+        self._inner = inner
+        return self
+
+    def _target(self) -> RoutesClient:
+        if self._inner is None:
+            raise RuntimeError("RouteCallCounter が attach されていない")
+        return self._inner
+
+    def compute_route(
+        self,
+        origin: Place,
+        destination: Place,
+        intermediates: Sequence[Place],
+        travel_mode: str,
+        traffic_model: str,
+    ) -> RouteGeometry:
+        self.calls += 1
+        return self._target().compute_route(
+            origin, destination, intermediates, travel_mode, traffic_model
+        )
+
+    def probe_image_availability(
+        self, lat: float, lng: float, params: ImageParams
+    ) -> ProbeResult:
+        return self._target().probe_image_availability(lat, lng, params)
+
+    def build_image_url(self, sample: SamplePoint, params: ImageParams) -> str:
+        return self._target().build_image_url(sample, params)
 
 
 def parse_place(text: str) -> Place:
-    """`"lat,lng"` は座標、それ以外は住所として扱う。座標の解決は Routes API に任せる。
-
-    座標を意図した文字列（両側とも数値トークン / 片側だけ空）が壊れているときだけ
-    ここで落とす。数字を含む住所を誤って座標扱いしないため、判定は「両側とも数値」に限る。
-    """
     raw = text
     trimmed = text.strip()
     if not trimmed:
@@ -102,16 +143,9 @@ def parse_place(text: str) -> Place:
     parts = [part.strip() for part in trimmed.split(",")]
     numeric = [_NUMBER_RE.match(part) is not None for part in parts]
 
-    if len(parts) != 2:
-        # 3 個以上の数値トークンは座標の書き間違い。住所に "1,2,3" は無い
-        if sum(numeric) >= 2:
-            raise UsageError(f"地点の形式が不正: {raw}")
-        return Place(label=trimmed, address=trimmed)
-
-    left, right = parts
-    if numeric[0] and numeric[1]:
-        lat = float(left)
-        lng = float(right)
+    if len(parts) == 2 and numeric[0] and numeric[1]:
+        lat = float(parts[0])
+        lng = float(parts[1])
         if not (-_LAT_ABS_MAX <= lat <= _LAT_ABS_MAX) or not (
             -_LNG_ABS_MAX <= lng <= _LNG_ABS_MAX
         ):
@@ -120,15 +154,10 @@ def parse_place(text: str) -> Place:
             )
         return Place(label=trimmed, lat=lat, lng=lng)
 
-    if left and not right and numeric[0]:
-        raise UsageError(f"地点の形式が不正: {raw}（経度が無い）")
-    if right and not left and numeric[1]:
-        raise UsageError(f"地点の形式が不正: {raw}（緯度が無い）")
+    if sum(numeric) >= 2 or (len(parts) == 2 and (not parts[0] or not parts[1]) and any(numeric)):
+        raise UsageError(f"地点の形式が不正: {raw}")
 
     return Place(label=trimmed, address=trimmed)
-
-
-# ---------------------------------------------------------------- 上書き値
 
 
 def _positive(value: float, name: str) -> float:
@@ -152,7 +181,6 @@ def build_density(
     min_interval_m: float | None = None,
     max_images: int | None = None,
 ) -> DensityConfig:
-    """config の density を base に、CLI 指定だけを上書きする（未指定は config のまま）。"""
     base = density_from_config(cfg)
     updates: dict[str, float | int] = {}
     if interval_m is not None:
@@ -163,12 +191,7 @@ def build_density(
         updates["min_interval_m"] = _positive(min_interval_m, "--min-interval")
     if max_images is not None:
         updates["max_images"] = _positive_int(max_images, "--max-images")
-    if not updates:
-        return base
-    return replace(base, **updates)
-
-
-# ---------------------------------------------------------------- 配線
+    return replace(base, **updates) if updates else base
 
 
 def _cache_root(cfg: dict, out_dir: str | Path | None) -> Path:
@@ -181,15 +204,39 @@ def _cache_root(cfg: dict, out_dir: str | Path | None) -> Path:
     if out_dir is None:
         path = Path(raw)
         return path if path.is_absolute() else REPO_ROOT / path
-    # テスト・別 dir 実行で repo の out/ を汚さないため、相対 cache は out_dir 配下へ寄せる
     return Path(out_dir) / ".cache"
 
 
-def _state_path(raw: str, out_dir: str | Path | None) -> Path:
+def _cache_backend(cfg: dict) -> str:
+    """本番（`SVR_ENV=production|prod`）だけ Blob。ローカルは JSON。
+
+    `cache.backend_prod` を読むが、環境変数が本番でなければ使わない
+    （ローカルで誤って Blob へ書き、token 要求で plan が落ちるのを防ぐ）。
+    """
+    section = cfg.get("cache")
+    if not isinstance(section, dict):
+        raise ConfigError("config.yaml に cache 節が無い")
+    backend = "local"
+    if read_env("SVR_ENV") in ("production", "prod"):
+        raw = section.get("backend_prod", "vercel_blob")
+        if not isinstance(raw, str) or raw.strip() not in ("local", "vercel_blob"):
+            raise ConfigError(f"config.yaml の cache.backend_prod が不正: {raw!r}")
+        backend = raw.strip()
+    return backend
+
+
+def _state_path(raw: str) -> Path:
+    """予算の台帳は 1 つ。相対パスはリポジトリルート基準。
+
+    `SVR_BUDGET_STATE` があればそれを優先（Vercel の /tmp など書き込み可能な場所）。
+    run ディレクトリ（timestamp 付き）基準にすると実行ごとに台帳が増え、
+    日/月の上限が毎回 0 から始まる（黙って課金が通る）。
+    """
+    override = read_env("SVR_BUDGET_STATE")
+    if override is not None:
+        return Path(override)
     path = Path(raw)
-    if out_dir is None:
-        return path if path.is_absolute() else REPO_ROOT / path
-    return Path(out_dir) / path.name
+    return path if path.is_absolute() else REPO_ROOT / path
 
 
 def _wire(
@@ -197,32 +244,113 @@ def _wire(
     *,
     transport: httpx.BaseTransport | None = None,
     out_dir: str | Path | None = None,
-) -> tuple[Planner, BudgetGuard]:
-    """実装を組む。HTTP は transport 有りなら注入（テストは実ネットワークに出ない）。"""
+    route_counter: RouteCallCounter | None = None,
+    provider: str | None = None,
+    image_source: ImageSource | None = None,
+) -> tuple[Planner, BudgetGuard, ImageSource]:
     geo = GeoMathImpl()
+    providers = providers_from_config(cfg)
+    image_params = image_params_from_config(cfg)
+    selected = provider if provider is not None else provider_from_config(cfg)
     client = httpx.Client(transport=transport) if transport is not None else None
-
-    streetview = StreetViewClientImpl(
-        client=client, key_env=DEFAULT_SERVER_KEY_ENV, timeout_s=TIMEOUT_S
-    )
-    # streetview を渡さないと RoutesClientImpl.probe_image_availability が動かない
-    routes = RoutesClientImpl(
+    key_env = providers["google_static"]["key_env"]
+    streetview = StreetViewClientImpl(client=client, key_env=key_env, timeout_s=TIMEOUT_S)
+    routes: RoutesClient = RoutesClientImpl(
         geo,
         client=client,
-        key_env=DEFAULT_SERVER_KEY_ENV,
+        key_env=key_env,
         timeout_s=TIMEOUT_S,
         streetview=streetview,
     )
-
+    if route_counter is not None:
+        routes = route_counter.attach(routes)
+    if image_source is None:
+        image_source = _build_source(
+            cfg,
+            providers,
+            selected,
+            client=client,
+            streetview=streetview,
+            image_params=image_params,
+            out_dir=out_dir,
+        )
     limits = budget_limits_from_config(cfg)
     guard = BudgetGuard(
-        _state_path(limits["state_path"], out_dir),
+        _state_path(limits["state_path"]),
         daily_limit=limits["images_per_day"],
         monthly_limit=limits["images_per_month"],
     )
-    store = PlanStore(_cache_root(cfg, out_dir), backend="local")
-    planner = Planner(routes, geo, guard, store, cfg)
-    return planner, guard
+    backend = _cache_backend(cfg)
+    if backend == "vercel_blob":
+        store = PlanStore(backend="vercel_blob")
+    else:
+        store = PlanStore(_cache_root(cfg, out_dir), backend="local")
+    planner = Planner(routes, geo, guard, store, cfg, image_source=image_source)
+    return planner, guard, image_source
+
+
+def _build_source(
+    cfg: dict,
+    providers: dict,
+    provider: str,
+    *,
+    client: httpx.Client | None,
+    streetview: StreetViewClientImpl,
+    image_params: ImageParams,
+    out_dir: str | Path | None,
+) -> ImageSource:
+    if provider == "mapillary":
+        settings = providers["mapillary"]
+        index_path = _cache_root(cfg, out_dir) / "mapillary_attributions.json"
+        # token は SVR_MAPILLARY_TOKEN だけ。無ければここで MissingKeyError（exit 2）
+        return MapillarySource(
+            client=client,
+            max_match_m=settings["max_match_m"],
+            min_quality_score=settings["min_quality_score"],
+            prefer_pano=settings["prefer_pano"],
+            max_bbox_splits=settings["max_bbox_splits"],
+            attribution_index_path=index_path,
+        )
+    if provider == "google_web":
+        settings = providers["google_web"]
+        # key は参照しない。image_size の clamp 超過は ConfigError（exit 2）。
+        return GoogleWebSource(
+            client=client,
+            image_size=image_params.size,
+            fov=image_params.fov,
+            pitch=image_params.pitch,
+            settle_ms=settings["settle_ms"],
+            probe_timeout_ms=settings["probe_timeout_ms"],
+            blank_max_bytes=settings["blank_max_bytes"],
+            # metadata（無料 SKU）で pano 座標・撮影日を補う。key は google_static と共通。
+            key_env=providers["google_static"]["key_env"],
+        )
+    return GoogleStaticSource(streetview, params=image_params)
+
+
+def _select_provider(cfg: dict, override: str | None) -> str:
+    configured = provider_from_config(cfg)
+    chosen = configured if override is None else override
+    if chosen not in PROVIDERS:
+        raise UsageError(f"--provider は {'|'.join(PROVIDERS)}: {chosen!r}")
+    return chosen
+
+
+def _provider_pricing(pricing: dict, source: ImageSource) -> dict:
+    """provider の pricing_view を config の単価に重ねる（0 を実測値として出す）。
+
+    `free_month_caps` が None の provider（mapillary）は caps を落とす。
+    """
+    view = source.pricing_view() or {}
+    unit = view.get("unit_usd")
+    adjusted = pricing
+    if isinstance(unit, dict) and unit.get("image") is not None:
+        adjusted = dict(adjusted)
+        adjusted[IMAGE_PRICE_KEY] = float(unit["image"])
+    if "free_month_caps" in view and view["free_month_caps"] is None:
+        adjusted = dict(adjusted)
+        adjusted.pop(FREE_CAPS_KEY, None)
+    return adjusted
 
 
 def build_planner(
@@ -231,23 +359,16 @@ def build_planner(
     transport: httpx.BaseTransport | None = None,
     out_dir: str | Path | None = None,
 ) -> Planner:
-    """CLI とテストの唯一の差し込み口。transport は httpx.MockTransport を想定。"""
-    planner, _guard = _wire(cfg, transport=transport, out_dir=out_dir)
+    planner, _guard, _source = _wire(cfg, transport=transport, out_dir=out_dir)
     return planner
 
 
-# ---------------------------------------------------------------- 出力
-
-
 def slugify(*texts: str) -> str:
-    """地点名から ASCII slug。非英数は '-' に潰し、先頭 40 字。空なら route。"""
     joined = "-".join(text for text in texts if text)
     ascii_text = (
         unicodedata.normalize("NFKD", joined).encode("ascii", "ignore").decode("ascii")
     )
     cleaned = re.sub(r"[^A-Za-z0-9]+", "-", ascii_text).strip("-").lower()
-    if not cleaned:
-        return SLUG_FALLBACK
     return cleaned[:SLUG_LIMIT].strip("-") or SLUG_FALLBACK
 
 
@@ -255,8 +376,7 @@ def default_out_path(
     origin: Place, destination: Place, *, now: datetime | None = None
 ) -> Path:
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
-    slug = slugify(origin.label, destination.label)
-    return DEFAULT_OUT_ROOT / slug / stamp / "plan.json"
+    return DEFAULT_OUT_ROOT / slugify(origin.label, destination.label) / stamp / "plan.json"
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -268,8 +388,39 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
         raise StorageError(f"plan.json を書けない: {path}: {exc}") from exc
 
 
+def _write_route_geojson(out_path: Path, result: PlanResult) -> None:
+    """閲覧用の正確なルート形状（GeoJSON）。plan.json のスキーマは変えない。
+
+    map 用の別ファイル。無くても fetch/viewer は撮影点で代替できる。
+    """
+    coordinates = [
+        [[lng, lat] for lat, lng in leg.points] for leg in result.route.legs
+    ]
+    payload = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "travel_mode": result.route.travel_mode,
+                    "total_distance_m": result.route.total_distance_m,
+                },
+                "geometry": {"type": "MultiLineString", "coordinates": coordinates},
+            }
+        ],
+    }
+    path = out_path.with_suffix(".geojson")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise StorageError(f"route.geojson を書けない: {path}: {exc}") from exc
+
+
 def _budget_section(guard: BudgetGuard, limits: dict) -> dict[str, int]:
-    # used / remaining は (month, day) の順。取り違えると表示が静かに入れ替わる
     month_used, day_used = guard.used("image")
     month_rest, day_rest = guard.remaining("image")
     return {
@@ -283,15 +434,8 @@ def _budget_section(guard: BudgetGuard, limits: dict) -> dict[str, int]:
 
 
 def _ensure_zero_warning(result: PlanResult) -> None:
-    """0 枚を「成功」として黙って返さない。理由が warnings に無ければ CLI が足す。"""
-    if result.estimated_images != 0:
-        return
-    if any("撮像対象 0" in str(warning) for warning in result.warnings):
-        return
-    result.warnings.append(ZERO_WARNING)
-
-
-# ---------------------------------------------------------------- 実行
+    if result.estimated_images == 0 and not any("撮像対象 0" in str(w) for w in result.warnings):
+        result.warnings.append(ZERO_WARNING)
 
 
 def _run(
@@ -299,9 +443,11 @@ def _run(
     *,
     transport: httpx.BaseTransport | None,
     out_dir: str | Path | None,
+    image_source: ImageSource | None = None,
 ) -> int:
     cfg = load_config(args.config)
     route_cfg = route_from_config(cfg)
+    provider = _select_provider(cfg, args.provider)
 
     mode = args.mode if args.mode is not None else route_cfg["travel_mode_default"]
     if mode not in TRAVEL_MODES:
@@ -312,7 +458,6 @@ def _run(
     waypoints = [parse_place(text) for text in (args.waypoint or [])]
     max_waypoints = route_cfg["max_waypoints"]
     if len(waypoints) > max_waypoints:
-        # client の ValueError に任せず CLI で弾く（課金・レートを使う前に落とす）
         raise UsageError(
             f"経由地が多すぎる: {len(waypoints)} 件 > 上限 {max_waypoints} 件"
             "（config.route.max_waypoints）"
@@ -329,29 +474,57 @@ def _run(
     pricing = pricing_from_config(cfg)
     limits = budget_limits_from_config(cfg)
 
-    planner, guard = _wire(cfg, transport=transport, out_dir=out_dir)
-    result = planner.plan(
-        origin,
-        destination,
-        waypoints,
-        mode,
-        density,
-        image_params,
-        probe_cache=not args.no_probe_cache,
+    counter = RouteCallCounter()
+    planner, guard, source = _wire(
+        cfg,
+        transport=transport,
+        out_dir=out_dir,
+        route_counter=counter,
+        provider=provider,
+        image_source=image_source,
     )
+    try:
+        result = planner.plan(
+            origin,
+            destination,
+            waypoints,
+            mode,
+            density,
+            image_params,
+            probe_cache=not args.no_probe_cache,
+        )
 
-    _ensure_zero_warning(result)
-    estimate = build_estimate(result, pricing, _budget_section(guard, limits))
+        _ensure_zero_warning(result)
+        # usage は累計のみ。画像は今回取得していないので本次分を足さない（予約と実取得を混ぜない）
+        usage = {"image": guard.used("image")[0], "route_call": counter.calls}
+        pricing = _provider_pricing(pricing, source)
+        view = source.pricing_view() or {}
+        estimate = build_estimate(
+            result,
+            pricing,
+            _budget_section(guard, limits),
+            usage=usage,
+            route_calls=counter.calls,
+            attribution=source.attribution_for(None),
+            attribution_note=getattr(source, "attribution_note", None),
+            attribution_for_sample=getattr(source, "attribution_for_sample", None),
+            cost_note=view.get("note"),
+        )
 
-    out_path = Path(args.out) if args.out else default_out_path(origin, destination)
-    _write_json(out_path, estimate)
+        out_path = Path(args.out) if args.out else default_out_path(origin, destination)
+        # fetch.py が manifest に正しい provider を書けるよう、計画時の provider を残す
+        estimate["provider"] = provider
+        _write_json(out_path, estimate)
+        _write_route_geojson(out_path, result)
+    finally:
+        # google_web はブラウザと page を持つ。CLI 終了時に必ず閉じる。
+        closer = getattr(source, "close", None)
+        if callable(closer):
+            closer()
 
     print(render_summary(estimate))
     print(f"plan.json: {out_path}", file=sys.stderr)
     return EXIT_OK
-
-
-# ---------------------------------------------------------------- CLI
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -373,37 +546,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="PLACE",
-        help='経由地（住所 or "lat,lng"）。順を保持し、最大 max_waypoints 個',
+        help='経由地（住所 or "lat,lng"）',
     )
     parser.add_argument(
-        "--mode", default=None, metavar="WALK|DRIVE", help="既定は config.route.travel_mode_default"
+        "--mode", default=None, metavar="WALK|DRIVE", help="WALK | DRIVE"
     )
+    parser.add_argument("--interval", type=float, default=None, metavar="M")
+    parser.add_argument("--target", type=int, default=None, metavar="N")
+    parser.add_argument("--min-interval", type=float, default=None, metavar="M")
+    parser.add_argument("--max-images", type=int, default=None, metavar="N")
+    parser.add_argument("--no-probe-cache", action="store_true")
     parser.add_argument(
-        "--interval", type=float, default=None, metavar="M", help="density.interval_m を上書き"
-    )
-    parser.add_argument(
-        "--target", type=int, default=None, metavar="N", help="density.target_images を上書き"
-    )
-    parser.add_argument(
-        "--min-interval",
-        type=float,
+        "--provider",
         default=None,
-        metavar="M",
-        help="density.min_interval_m を上書き",
+        metavar="google_static|mapillary|google_web",
+        help="画像 provider（既定は config の provider。1 run 1 provider）",
     )
-    parser.add_argument(
-        "--max-images",
-        type=int,
-        default=None,
-        metavar="N",
-        help="density.max_images を上書き",
-    )
-    parser.add_argument(
-        "--no-probe-cache", action="store_true", help="plan / probe の cache を使わない"
-    )
-    parser.add_argument(
-        "--out", default=None, metavar="PATH", help="既定: out/<slug>/<timestamp>/plan.json"
-    )
+    parser.add_argument("--out", default=None, metavar="PATH")
     return parser
 
 
@@ -417,11 +576,13 @@ def main(
     *,
     transport: httpx.BaseTransport | None = None,
     out_dir: str | Path | None = None,
+    image_source: ImageSource | None = None,
 ) -> int:
-    """traceback は見せない。例外はここで 1 行 + 終了コードに畳む。"""
     args = build_parser().parse_args(argv)
     try:
-        return _run(args, transport=transport, out_dir=out_dir)
+        return _run(
+            args, transport=transport, out_dir=out_dir, image_source=image_source
+        )
     except UsageError as exc:
         return _fail(EXIT_USAGE, str(exc))
     except (ConfigError, MissingKeyError) as exc:
@@ -433,6 +594,9 @@ def main(
         return _fail(EXIT_API, message)
     except StreetViewError as exc:
         return _fail(EXIT_API, str(exc))
+    except ProviderError as exc:
+        suffix = "（rate limit。再試行しない）" if exc.is_transient else ""
+        return _fail(EXIT_API, f"{exc}{suffix}")
     except BudgetExceeded as exc:
         return _fail(
             EXIT_BUDGET,
@@ -441,7 +605,7 @@ def main(
         )
     except StorageError as exc:
         return _fail(EXIT_STORAGE, str(exc))
-    except Exception as exc:  # noqa: BLE001 - 想定外も 1 行に畳む（traceback を見せない）
+    except Exception as exc:  # noqa: BLE001
         return _fail(EXIT_UNEXPECTED, f"想定外のエラー: {type(exc).__name__}: {exc}")
 
 

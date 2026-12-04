@@ -11,19 +11,30 @@ from typing import Any
 import yaml
 
 from svr.core.errors import ConfigError
+from svr.core.estimate import (
+    FREE_CAP_KEYS,
+    FREE_CAPS_KEY,
+    IMAGE_PRICE_KEY,
+    MAP_LOAD_PRICE_KEY,
+    ROUTE_PRICE_KEY,
+)
 from svr.core.types import DensityConfig, ImageParams
 
 TRAVEL_MODES: tuple[str, ...] = ("WALK", "DRIVE")
 TRAFFIC_MODELS: tuple[str, ...] = ("TRAFFIC_FREE", "BEST_GUESS")
 
+# R6 C2: 1 run = 1 provider。混在フォールバックはしない。
+# R7: google_web（Playwright で panoid → key 無し HTTP で画像）を追加。
+PROVIDERS: tuple[str, ...] = ("google_static", "mapillary", "google_web")
+
+# 単価・無料上限のキー名は estimate と共有する（unknown 表示と必須キーを一致させる）
+METADATA_PRICE_KEY = "streetview_metadata_unit_usd"
 PRICING_KEYS: tuple[str, ...] = (
-    "static_street_view_unit_usd",
-    "compute_routes_unit_usd",
-    "map_load_unit_usd",
+    IMAGE_PRICE_KEY,
+    ROUTE_PRICE_KEY,
+    MAP_LOAD_PRICE_KEY,
+    METADATA_PRICE_KEY,
 )
-
-
-# ---------------------------------------------------------------- 検証ヘルパ
 
 
 def _section(cfg: dict, name: str) -> dict:
@@ -60,6 +71,20 @@ def _integer(value: Any, path: str) -> int:
     return value
 
 
+def _positive_int(value: Any, path: str) -> int:
+    number = _integer(value, path)
+    if number <= 0:
+        raise ConfigError(f"config.yaml の {path} が正の整数でない: {value!r}")
+    return number
+
+
+def _non_negative_int(value: Any, path: str) -> int:
+    number = _integer(value, path)
+    if number < 0:
+        raise ConfigError(f"config.yaml の {path} が 0 以上でない: {value!r}")
+    return number
+
+
 def _text(value: Any, path: str) -> str:
     if not isinstance(value, str):
         raise ConfigError(f"config.yaml の {path} が文字列でない: {value!r}")
@@ -81,9 +106,6 @@ def _enum(value: Any, path: str, allowed: tuple[str, ...]) -> str:
     return text
 
 
-# ---------------------------------------------------------------- 公開関数
-
-
 def load_config(path: str | Path) -> dict:
     """YAML を読んで dict を返す。ファイルが無ければ ConfigError（路径を含む）。"""
     file_path = Path(path)
@@ -103,6 +125,79 @@ def load_config(path: str | Path) -> dict:
     if "route" in cfg:
         route_from_config(cfg)
     return cfg
+
+
+def provider_from_config(cfg: dict) -> str:
+    """config の `provider`（既定値は作らない。無ければキー名入り ConfigError）。"""
+    if not isinstance(cfg, dict):
+        raise ConfigError("config の最上位が mapping でない")
+    return _enum(_require(cfg, "config", "provider"), "provider", PROVIDERS)
+
+
+def providers_from_config(cfg: dict) -> dict:
+    """`providers.google_static.*` / `providers.mapillary.*` を検証して返す。
+
+    既定値を作らない。`min_quality_score` の null は None のまま（0 に化かさない）。
+    """
+    section = _section(cfg, "providers")
+    google_raw = _require(section, "providers", "google_static")
+    if not isinstance(google_raw, dict):
+        raise ConfigError(
+            f"config.yaml の providers.google_static が mapping でない: {google_raw!r}"
+        )
+    google = {
+        "key_env": _text(
+            _require(google_raw, "providers.google_static", "key_env"),
+            "providers.google_static.key_env",
+        )
+    }
+
+    map_raw = _require(section, "providers", "mapillary")
+    if not isinstance(map_raw, dict):
+        raise ConfigError(
+            f"config.yaml の providers.mapillary が mapping でない: {map_raw!r}"
+        )
+    min_quality = _require(map_raw, "providers.mapillary", "min_quality_score")
+    mapillary = {
+        "max_match_m": _number(
+            _require(map_raw, "providers.mapillary", "max_match_m"),
+            "providers.mapillary.max_match_m",
+        ),
+        "min_quality_score": (
+            None
+            if min_quality is None
+            else _number(min_quality, "providers.mapillary.min_quality_score")
+        ),
+        "prefer_pano": _boolean(
+            _require(map_raw, "providers.mapillary", "prefer_pano"),
+            "providers.mapillary.prefer_pano",
+        ),
+        "max_bbox_splits": _integer(
+            _require(map_raw, "providers.mapillary", "max_bbox_splits"),
+            "providers.mapillary.max_bbox_splits",
+        ),
+    }
+    web_raw = _require(section, "providers", "google_web")
+    if not isinstance(web_raw, dict):
+        raise ConfigError(
+            f"config.yaml の providers.google_web が mapping でない: {web_raw!r}"
+        )
+    # 既定値を作らない（settle/timeout/threshold は config が正）
+    web = {
+        "settle_ms": _non_negative_int(
+            _require(web_raw, "providers.google_web", "settle_ms"),
+            "providers.google_web.settle_ms",
+        ),
+        "probe_timeout_ms": _positive_int(
+            _require(web_raw, "providers.google_web", "probe_timeout_ms"),
+            "providers.google_web.probe_timeout_ms",
+        ),
+        "blank_max_bytes": _positive_int(
+            _require(web_raw, "providers.google_web", "blank_max_bytes"),
+            "providers.google_web.blank_max_bytes",
+        ),
+    }
+    return {"google_static": google, "mapillary": mapillary, "google_web": web}
 
 
 def route_from_config(cfg: dict) -> dict:
@@ -139,6 +234,10 @@ def density_from_config(cfg: dict) -> DensityConfig:
         hole_retry_rounds=_integer(
             _require(section, "density", "hole_retry_rounds"), "density.hole_retry_rounds"
         ),
+        curvature_adapt=_boolean(
+            _require(section, "density", "curvature_adapt"),
+            "density.curvature_adapt",
+        ),
     )
 
 
@@ -160,14 +259,34 @@ def image_params_from_config(cfg: dict) -> ImageParams:
     )
 
 
-def pricing_from_config(cfg: dict) -> dict:
-    """単価を返す。null は None のまま（0.0 に化かさない）。"""
+def pricing_from_config(cfg: dict) -> dict[str, Any]:
+    """単価・無料上限・通貨を返す。
+
+    単価の `null` は None のまま（0.0 に化かさない）。`free_month_caps` は
+    必須キーで既定値を作らない（欠落はキー名入りの ConfigError）。
+    """
     section = _section(cfg, "pricing")
-    pricing: dict[str, float | None] = {}
+    pricing: dict[str, Any] = {}
     for key in PRICING_KEYS:
         value = _require(section, "pricing", key)
         path = f"pricing.{key}"
         pricing[key] = None if value is None else _number(value, path)
+
+    caps_raw = _require(section, "pricing", FREE_CAPS_KEY)
+    if not isinstance(caps_raw, dict):
+        raise ConfigError(
+            f"config.yaml の pricing.{FREE_CAPS_KEY} が mapping でない: {caps_raw!r}"
+        )
+    caps: dict[str, int] = {}
+    for key in FREE_CAP_KEYS:
+        caps[key] = _integer(
+            _require(caps_raw, f"pricing.{FREE_CAPS_KEY}", key),
+            f"pricing.{FREE_CAPS_KEY}.{key}",
+        )
+    pricing[FREE_CAPS_KEY] = caps
+    pricing["currency"] = _text(
+        _require(section, "pricing", "currency"), "pricing.currency"
+    )
     return pricing
 
 

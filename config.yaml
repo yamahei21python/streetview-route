@@ -5,12 +5,46 @@ route:
   traffic_model: TRAFFIC_FREE
   max_waypoints: 5
 
+# R6 C2: 1 run = 1 provider。混在フォールバックはしない
+provider: "google_static"
+
+providers:
+  google_static:
+    # Street View Static の key を読む env 名（値はコードに埋めない）
+    key_env: "SVR_SERVER_KEY"
+  mapillary:
+    # 一致距離の上限。超えたら穴（Google の radius_m と同じ既定 50）
+    max_match_m: 50
+    # 数値なら quality_score で絞る。null は絞らない
+    min_quality_score: null
+    prefer_pano: true
+    # bbox 0.01 平方度超のときの最大分割数（n×n）
+    max_bbox_splits: 4
+  # R7: 無料モード。panoid は Playwright、画像は key 無し HTTP
+  google_web:
+    # performance entries を poll する上限（100 ms 刻み）
+    settle_ms: 4000
+    # page.goto のタイムアウト
+    probe_timeout_ms: 20000
+    # 黒 stub 判定（実測: 黒 1,760 B / 実画像 69,644 B）
+    blank_max_bytes: 4096
+
+# 目的関数（F）。小さいほど良い。cost は USD/枚、比率項は 0..1。
+planner:
+  objective:
+    cost_usd: 1.0
+    duplicate: 0.5
+    hole: 1.0
+    coverage: 0.5
+
 density:
   interval_m: 100
   target_images: 20
   min_interval_m: 40
-  max_images: 100
+  max_images: 1000
   hole_retry_rounds: 2
+  # カーブ・交差点で間隔を 1/2〜1/3 に詰める（直線は interval のまま）
+  curvature_adapt: true
 
 streetview:
   size: 640x640
@@ -23,20 +57,36 @@ streetview:
   # scale は Street View Static API に存在しない（持たない）
 
 budget:
-  images_per_day: 120
-  images_per_month: 600
+  images_per_day: 1000
+  images_per_month: 1000
   state_path: budget_state.json
 
 pricing:
-  # 実測してから埋める。null のままなら見積に「単価不明」と出す
-  static_street_view_unit_usd: null
-  compute_routes_unit_usd: null
-  map_load_unit_usd: null
+  # 出典: https://developers.google.com/maps/billing-and-pricing/pricing（2026-12-03 確認）。USD list price。請求は請求先通貨
+  currency: USD
+  static_street_view_unit_usd: 0.007   # Static Street View 9BD0-A2EE-44C3（Essentials）
+  compute_routes_unit_usd: 0.005       # Routes: Compute Routes Essentials 9EFF-679A-9B16
+  map_load_unit_usd: 0.007             # Dynamic Maps FAF4-3B2D-51B2（Maps JS load）
+  # 実測された 0（null ではない）。Street View Metadata 3168-48A9-5C8C は Unlimited free
+  streetview_metadata_unit_usd: 0
+  # 課金アカウントの全プロジェクト合算で集計される
+  free_month_caps:
+    static_street_view: 10000
+    compute_routes: 10000
+    map_load: 10000
 
 cache:
   backend_local: out/.cache
   backend_prod: vercel_blob
   probe_cache: true
+
+# 画像・manifest の保存先。R2 は wrangler CLI 経由（public は r2.dev）
+storage:
+  backend: r2
+  r2:
+    bucket: svr-route
+    # 公開は Pages の Basic Auth 内側（/r2/*）。r2.dev は無効化済み
+    public_base: https://svr-route-gallery.pages.dev/r2
 
 server:
   host: 127.0.0.1

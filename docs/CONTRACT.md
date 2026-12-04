@@ -43,7 +43,8 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
 4. 枚数が目標未満で `min_interval_m` まで詰められる場合は、間隔を下げて目標に寄せる（下限割れしない）
 5. `max_images` はハード上限。超えるなら interval 点のみ均等間引き（maneuver 点は落とさない）
 6. 全点を沿い距離で整列し `index` を 0..n-1 で振る
-7. `heading_deg` は route 進行方向: 自分の位置から**次の撮像点**への方位。最後は 1 つ前の点→自分の方位を使う
+7. `heading_deg` は route 進行方向: 連結 polyline 上で**前後 ±15 m の2点を結ぶ方位**（中心差分）。
+   次サンプルへの弦は使わない（コーナーで道路をショートカットし、壁を向くため）。決められない退化時のみ、候補の局所区間方位に落とす
 8. `status` はすべて `"pending"` のまま返す（穴判定は U-planner の仕事）
 
 テスト: 合成 polyline（単純な直線・L 字・穴の出る長い leg）で、枚数制御・maneuver 保持・間隔上下限・整列・重複排除・heading を検証。

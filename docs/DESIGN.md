@@ -41,14 +41,18 @@ streetview-route/                     git repo (main)。out/ と .env は管理�
     config.py                         完成。既定値を作らない。null を 0 にしない。禁止値拒绝
     core/ types.py errors.py geo.py sampler.py budget_guard.py store.py planner.py estimate.py   完成
     api/ routes_client.py streetview_client.py env.py                                          完成
-  static/index.html, app.py, vercel.json     未作成（M2/M4）
+  static/index.html, static/app.js, app.py   M2 実装済。app.py は Vercel API 兼用
+  viewer/                                 計画 UI（住所/地図クリック + OSM 地図 + 見積）。Pages にデプロイ済
+  viewer/functions/                       Basic Auth / R2 プロキシ / 計画 API プロキシ
+  vercel.json                             Vercel API（計画の見積のみ。app.py を FastAPI として検出）
+  svr/core/r2.py                          M3 保存先（Cloudflare R2 / wrangler CLI）
   tests/  test_geo test_sampler test_clients test_guard_store test_planner test_integration_local
           test_config test_estimate test_plan_cli
   docs/   DESIGN.md CONTRACT.md CONTRACT-R1.md CONTRACT-R2.md TEST-ROUTES.md gcp-setup.md
   out/    作業出力（git 外）
 ```
 
-契約文書の読み順: `CONTRACT.md` → `CONTRACT-R1.md`（統合で確定した変更）→ `CONTRACT-R2.md`（CLI・見積 JSON）。
+契約文書の読み順: `CONTRACT.md` → `CONTRACT-R1.md`（統合で確定した変更）→ `CONTRACT-R2.md`（CLI・見積 JSON）→ `CONTRACT-R3.md`（computeRoutes の公式仕様で確定した事实と修正指示）→ `CONTRACT-R4.md`（価格表の実数）→ `CONTRACT-R5.md`（attribution と Google 透かし。M2 の UI はここに従う）→ `CONTRACT-R6.md`（画像ソースの抽象化と `--provider` による実行単位の切替 = Mapillary）→ `CONTRACT-R7.md`（無料モードの実装 = `google_web`。panoid はブラウザ、画像は key 無し HTTP。実測値が仕様）→ `CONTRACT-R8.md`（google_web の実装で確定した事実。context の UA/locale が必須、400/404 は穴、Routes key は残る）。
 
 ## 4. API 呼び出し仕様
 
@@ -88,7 +92,7 @@ GET maps.googleapis.com/maps/api/streetview
 - browser key（referrer 制限: `localhost:*`, `*.vercel.app`, 本番ドメイン）
 - **地図は「地図を開く」ボタンで初期化**（自動ロードしない＝Map Load 消費を自分の明示操作分だけに絞る）
 - sample 点はマーカー、選択地点は開始/経由/終点の 3 種。プレビュー polyline はバックエンド応答から描く（Directions service は legacy なので使わない）
-- **アトリビューション必須**: Google Maps ロゴ（16–19dp）またはテキスト `Google Maps`（`translate="no"`、画像と同じ視覚コンテナ内）
+- **アトリビューション**: 画像内に焼き込まれた `Google` / `©` は**消せない・隠せない・トリミングで切れない**（`docs/CONTRACT-R5.md` A1）。1 枚ごとに透かしやテキストを重ねるのは**不要**（同 R5 A2）。ページにはテキスト `Google Maps` を 1 行（`translate="no"`、`Google` 単体ではなく新しい表記）。Maps JS が描画する attribution は CSS で隠さない。透かしを除去する公式手段は無い（Premium Plan は新規契約不可、例外は Sales のカスタムライセンスのみ）
 
 ## 5. 取得アルゴリズム（ユーザー要望「枚数は動的に調整」）
 
@@ -154,8 +158,8 @@ streetview:
   # scale は Street View Static API に存在しない（持たない）
 
 budget:
-  images_per_day: 120
-  images_per_month: 600
+  images_per_day: 1000
+  images_per_month: 1000
   state_path: budget_state.json
 
 pricing:
@@ -163,6 +167,12 @@ pricing:
   static_street_view_unit_usd: null
   compute_routes_unit_usd: null
   map_load_unit_usd: null
+
+storage:
+  backend: r2
+  r2:
+    bucket: svr-route
+    public_base: https://pub-<hash>.r2.dev
 
 cache:
   backend_local: out/.cache
@@ -178,12 +188,13 @@ cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin 
 
 ## 9. 未確定として明示している点（正直な残り）
 
-開いているもの（実測が必要）:
-1. computeRoutes の FieldMask / レスポンスの正確なフィールド名 → **M1 の live 1 回の応答を `tests/fixtures/` に録画して確定**（`svr/api/routes_client.py` は `FIELD_MASK_FIELDS` を定数にし、欠落キーは `RouteError` で落とす作り。推測で空にしない）
-2. pass-through 経由地の指定方法（intermediates の stop-over / pass-through の挙動）→ M1 の実応答で確認
-3. Vercel Blob を Python から叩く方法（`svr/core/store.py` の `VercelBlobBackend` は `NotImplementedError("verify in M3")` のまま）→ M3 冒頭で検証
+開いているもの（live 1 回の computeRoutes で測るものだけ）:
+1. ~~computeRoutes の FieldMask / フィールド名~~ → **公式 docs で確定**（`docs/CONTRACT-R3.md` A1〜A9、B2 の 9 名）。`navigationPoints` は存在せず、step の maneuver は `navigationInstruction.maneuver`。`drivingOptions` は v2 に無い（Legacy の語）。live 1 回は「400 が出ないこと」の確認になる
+2. pass-through 経由地 → 仕様は `intermediates[].via: true`（legs は 1 本のまま、stopover だと N+1 本）で確定。**`WALK` で `via` が受理されるか**、住所指定で `geocodingResults.placeId` が返るかだけ live で確認
+3. ~~Vercel Blob を Python から叩く方法~~ → M3 で `VercelBlobBackend` を実装（REST PUT/GET list、MockTransport で検証。実通信は未）
 4. 谷中ルートの実際の Street View coverage（穴が何箇所出るか未知）→ probe で測る
 5. Static Street View の単価の実数 → Console pricing で実測して `config.yaml` の `pricing.*` に入れる（**null の間は見積に「単価不明」と出る**。0 円として化かない）
+6. computeRoutes の課金帯域: 経由地 11 個以上は高いレート（うちは 5 上限）。`distanceMeters` 字段の追加がレート帯域を決めるのかは billing レポートで確認
 
 解決済みのもの（誤りだったものを訂正）:
 - ~~`gcp_setup.sh` の gcloud コマンド確度~~ → `--help` と公式 docs で確認済（`docs/gcp-setup.md` §7）。残る人手は quota 設定と本番ドメインの referrer 追加だけ
@@ -207,10 +218,20 @@ cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin 
 | `svr/config.py` | 実装 + test 済（本物の `config.yaml` が読める） |
 | `scripts/gcp_setup.sh` / `docs/gcp-setup.md` | 完成（`--dry-run` で gcloud 実行ゼロを確認） |
 | `scripts/verify_apis.py` | 完成。key 無しで exit 2 まで確認。**実 API 検査は未実施**（key が無い） |
-| `scripts/plan.py` | 委任中 |
-| FastAPI / static / Vercel / Blob backend | 未着手（M2〜M4） |
+| `scripts/plan.py` | 実装 + test 済（dry-run 見積、provider 切替、plan.json に provider 記録） |
+| FastAPI / static（M2） | 実装 + test 済（`app.py`、`tests/test_app.py`。実 Maps ロードは未） |
+| M3 acquire / Blob backend | 実装 + test 済（`svr/core/acquire.py`、`scripts/fetch.py`、`tests/test_acquire.py`）。画像取得は google_web で実測済。Blob 実通信は未（token 未設定） |
+| M3 viewer | 計画 UI に変更（画像表示は削除）。`/viewer/`、地図クリック、見積、Pages デプロイ済 |
+| M3 R2 保存 | 実装 + 実測済（`svr/core/r2.py`、`fetch.py --upload-r2`）。16 枚 + manifest を PUT/GET 確認。R2 は private |
+| M3 公開 | **デプロイ済** `https://svr-route-gallery.pages.dev/`。Pages Functions の Basic Auth + `/r2/*` プロキシ。パスワードは secret |
+| M4 計画 API | **デプロイ済** `https://svr-route-api.vercel.app`。Pages から `/api/plan` をプロキシ。token 必須、google_static のみ、computeRoutes 1 回 |
+| M4 計画 UI | 住所入力 + 地図クリック（開始/経由地/終点）。計画ルートと点を地図に描画 |
+| M4 Web 取得 | Pages Function → google_static → R2。サムネイル・個別 DL・ZIP。1 回 20 枚ずつ |
+| M4 閲覧 UI 削除 | 既定のルート線・赤マーカー・画像スライドショーを削除（計画専用） |
+| 密度最適化（A/C/F） | 枚数/間隔の排他、実効間隔表示、カーブで 1/2〜1/3、目的関数で再試行採否、予算キャップ（`docs/DENSITY.md`） |
+| Vercel 本番 / index.html | 未着手（M4） |
 
-テスト: 156 件 passed（U-cli 追加で増える）。
+テスト: 364 件 passed（M1〜M4 + heading 中心差分 + viewer + R2 + Pages Functions 構文 + 目的関数）。
 
 ### M1 を閉じるために必要なのは 3 つだけ
 1. `gcloud auth login` → `./scripts/gcp_setup.sh --auth`（**あなた操作**。請求先のカード登録が無いと途中で止まる）

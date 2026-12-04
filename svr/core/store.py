@@ -4,7 +4,7 @@
   （公式に pano ID は変わるので、保存はしても同一性の根拠にしない）。
 - probe cache key は座標 5 桁丸め + radius + source。
 - 読み取り失敗は `StorageError`。cache miss だけが `None`。
-- 本番 backend（Vercel Blob）は実測 M3 まで `NotImplementedError`。引数と例外の形だけ固定。
+- 本番 backend（Vercel Blob）は REST で実装（M3）。転送は httpx を注入できる。
 """
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
+import httpx
+
+from svr.core.env import read_env
 from svr.core.errors import ConfigError, StorageError
 from svr.core.types import (
     DensityConfig,
@@ -29,6 +32,16 @@ from svr.core.types import (
 
 PAYLOAD_VERSION = 1
 _KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Vercel Blob REST（実通信はテストしない。呼び出し形だけ固定）
+BLOB_TOKEN_ENV = "BLOB_READ_WRITE_TOKEN"
+BLOB_API_BASE = "https://blob.vercel-storage.com"
+BLOB_API_VERSION = "7"
+BLOB_KEY_PREFIX = "svr"
+
+# request に送る polylineQuality（routes_client.POLYLINE_QUALITY と同じ値）。
+# key には「送る値」を入れる。片方だけ変えると cache が別物になるので必ず揃える。
+POLYLINE_QUALITY = "HIGH_QUALITY"
 
 
 # ---------------------------------------------------------------- canonical key
@@ -64,7 +77,7 @@ def _sha256_hex(payload: object) -> str:
 class _Backend(Protocol):
     def read(self, key: str, kind: str) -> bytes | None: ...
 
-    def write(self, key: str, kind: str, payload: bytes) -> None: ...
+    def write(self, key: str, kind: str, payload: bytes) -> str | None: ...
 
 
 class LocalJsonBackend:
@@ -100,18 +113,169 @@ class LocalJsonBackend:
 
 
 class VercelBlobBackend:
-    """本番 backend。REST の叩き方は M3 の実測で確定するまで未実装。"""
+    """Vercel Blob REST backend。
 
-    def __init__(self, token: str | None) -> None:
-        if not token:
-            raise ConfigError("vercel_blob backend には BLOB_READ_WRITE_TOKEN が要る")
-        self._token = token
+    - 書き込み: `PUT https://blob.vercel-storage.com/<path>`
+      `Authorization: Bearer <token>` / `x-api-version` / `x-content-type` /
+      `x-add-random-suffix: 0`。応答 JSON の `url` を返す。
+    - 読み込み: list API（prefix）で URL を引き、その URL を GET する。
+      404 は cache miss（None）、その他は `StorageError`。
+    - token は引数 → `BLOB_READ_WRITE_TOKEN` の順。無ければ `ConfigError`
+      （0 件扱いに化かさない）。
+    """
+
+    def __init__(
+        self,
+        token: str | None = None,
+        *,
+        client: httpx.Client | None = None,
+        timeout: float = 30.0,
+        prefix: str = BLOB_KEY_PREFIX,
+    ) -> None:
+        resolved = token or read_env(BLOB_TOKEN_ENV)
+        if not resolved:
+            raise ConfigError(
+                "vercel_blob backend には BLOB_READ_WRITE_TOKEN が要る"
+            )
+        self._token = resolved
+        self._client = client
+        self._owns_client = client is None
+        self._timeout = float(timeout)
+        self._prefix = prefix.strip("/")
+        self._urls: dict[tuple[str, str], str] = {}
+
+    # ------------------------------------------------ パス
+
+    def blob_path(self, key: str, kind: str) -> str:
+        _assert_key(key)
+        if kind not in ("plan", "probe"):
+            raise ValueError(f"未定義の kind: {kind!r}")
+        return f"{self._prefix}/{kind}s/{key}.json"
+
+    def _http(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(timeout=self._timeout)
+        return self._client
+
+    # ------------------------------------------------ read / write
 
     def read(self, key: str, kind: str) -> bytes | None:
-        raise NotImplementedError("verify in M3")
+        path = self.blob_path(key, kind)
+        url = self._urls.get((kind, key)) or self._find_url(path)
+        if url is None:
+            return None
+        try:
+            response = self._http().get(url, timeout=self._timeout)
+        except httpx.HTTPError as exc:
+            raise StorageError(f"blob を読めない: {url}: {exc}") from exc
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise StorageError(
+                f"blob の取得が HTTP {response.status_code}: {url}"
+            )
+        return response.content
 
-    def write(self, key: str, kind: str, payload: bytes) -> None:
-        raise NotImplementedError("verify in M3")
+    def write(self, key: str, kind: str, payload: bytes) -> str:
+        path = self.blob_path(key, kind)
+        url = upload_blob(
+            self._http(),
+            path,
+            payload,
+            content_type="application/json",
+            token=self._token,
+            timeout=self._timeout,
+        )
+        self._urls[(kind, key)] = url
+        return url
+
+    # ------------------------------------------------ list
+
+    def _find_url(self, path: str) -> str | None:
+        headers = {
+            "authorization": f"Bearer {self._token}",
+            "x-api-version": BLOB_API_VERSION,
+        }
+        try:
+            response = self._http().get(
+                BLOB_API_BASE,
+                params={"prefix": path, "limit": 1},
+                headers=headers,
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise StorageError(f"blob の一覧を取れない: {path}: {exc}") from exc
+        if response.status_code != 200:
+            raise StorageError(
+                f"blob の一覧が HTTP {response.status_code}: {path}"
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise StorageError("blob の一覧が JSON でない") from exc
+        blobs = data.get("blobs") if isinstance(data, dict) else None
+        if not isinstance(blobs, list):
+            raise StorageError("blob の一覧に blobs が無い")
+        for blob in blobs:
+            if not isinstance(blob, dict):
+                continue
+            if blob.get("pathname") != path:
+                continue
+            url = blob.get("url")
+            if isinstance(url, str) and url:
+                return url
+        return None
+
+
+def upload_blob(
+    http: httpx.Client,
+    path: str,
+    payload: bytes,
+    *,
+    content_type: str,
+    token: str | None = None,
+    timeout: float = 30.0,
+) -> str:
+    """任意の bytes を `path` に PUT し、応答 JSON の `url` を返す。
+
+    画像・manifest のアップロードにも使う（backend の key 規則とは無関係）。
+    """
+    resolved = token or read_env(BLOB_TOKEN_ENV)
+    if not resolved:
+        raise ConfigError(f"blob upload には {BLOB_TOKEN_ENV} が要る")
+    name = path.lstrip("/")
+    if not name:
+        raise ValueError("blob の path が空")
+    url = f"{BLOB_API_BASE}/{name}"
+    headers = {
+        "authorization": f"Bearer {resolved}",
+        "x-api-version": BLOB_API_VERSION,
+        "x-content-type": content_type,
+        "x-add-random-suffix": "0",
+        # 既存 path への PUT（manifest の 2 回目・再アップロード）は既定で
+        # 409 になる。上書きを明示する。
+        "x-allow-overwrite": "1",
+    }
+    try:
+        response = http.put(
+            url, content=payload, headers=headers, timeout=timeout
+        )
+    except httpx.HTTPError as exc:
+        raise StorageError(f"blob に書けない: {url}: {exc}") from exc
+    if response.status_code not in (200, 201):
+        raise StorageError(
+            f"blob の書き込みが HTTP {response.status_code}: {url}"
+        )
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise StorageError("blob の応答が JSON でない") from exc
+    if not isinstance(data, dict):
+        raise StorageError("blob の応答が object でない")
+    uploaded = data.get("url")
+    if not isinstance(uploaded, str) or not uploaded:
+        raise StorageError("blob の応答に url が無い")
+    return uploaded
 
 
 def _assert_key(key: str) -> None:
@@ -219,6 +383,7 @@ class PlanStore:
         *,
         backend: str = "local",
         blob_token: str | None = None,
+        blob_client: httpx.Client | None = None,
         probe_cache_enabled: bool = True,
     ) -> None:
         self.backend_name = backend
@@ -228,7 +393,7 @@ class PlanStore:
                 raise ConfigError("local backend には root（out/.cache）が要る")
             self._backend: _Backend = LocalJsonBackend(root)
         elif backend == "vercel_blob":
-            self._backend = VercelBlobBackend(blob_token)
+            self._backend = VercelBlobBackend(blob_token, client=blob_client)
         else:
             raise ValueError(f"未知の backend: {backend!r}")
 
@@ -243,22 +408,40 @@ class PlanStore:
         traffic_model: str,
         density: DensityConfig,
         image_params: ImageParams,
+        polyline_quality: str = POLYLINE_QUALITY,
+        *,
+        provider_id: str = "google_static",
     ) -> str:
+        """入力だけで key を決める（pano_id は含めない）。
+
+        traffic_model は **key に含めない**。trafficModel は duration にだけ効き、
+        polyline も distance も変わらない。key を分けると、同じ route を取り直して
+        2 回課金になる（TRAFFIC_FREE / BEST_GUESS は同一 key）。要求値の記録は
+        RouteGeometry.traffic_model に残る。
+
+        provider_id は **含める**（R6 C2）。別 provider は別 cache。1 run = 1 provider
+        で、pano_id を key に入れない規則はそのまま。
+        """
         payload = {
             "origin": _place_payload(origin),
-            "intermediates": [_place_payload(p) for p in intermediates],
+            # via は request の pass-through 指定。値も key の一部にする。
+            "intermediates": [{**_place_payload(p), "via": True} for p in intermediates],
             "destination": _place_payload(destination),
             "travel_mode": travel_mode,
-            "traffic_model": traffic_model,
+            "polyline_quality": polyline_quality,
+            "provider_id": provider_id,
             "density": asdict(density),
             "image_params": asdict(image_params),
         }
         return _sha256_hex(payload)
 
     @staticmethod
-    def probe_cache_key(lat: float, lng: float, params: ImageParams) -> str:
+    def probe_cache_key(
+        lat: float, lng: float, params: ImageParams, *, provider_id: str = "google_static"
+    ) -> str:
         return _sha256_hex(
             [
+                provider_id,
                 _round_coord(lat),
                 _round_coord(lng),
                 params.radius_m,
@@ -280,7 +463,10 @@ class PlanStore:
 
     def _local_backend(self) -> LocalJsonBackend:
         if not isinstance(self._backend, LocalJsonBackend):
-            raise NotImplementedError("verify in M3")
+            raise ConfigError(
+                "plan_path / probe_path は local backend 専用"
+                f"（現在: {self.backend_name}）"
+            )
         return self._backend
 
     # ------------------------------------------------ plan
@@ -304,22 +490,33 @@ class PlanStore:
     # ------------------------------------------------ probe
 
     def save_probe(
-        self, lat: float, lng: float, params: ImageParams, result: ProbeResult
+        self,
+        lat: float,
+        lng: float,
+        params: ImageParams,
+        result: ProbeResult,
+        *,
+        provider_id: str = "google_static",
     ) -> None:
         if not self.probe_cache_enabled:
             return
-        key = self.probe_cache_key(lat, lng, params)
+        key = self.probe_cache_key(lat, lng, params, provider_id=provider_id)
         payload = json.dumps(
             _encode_probe(result), ensure_ascii=False, sort_keys=True, indent=2
         ).encode("utf-8")
         self._backend.write(key, "probe", payload)
 
     def load_probe(
-        self, lat: float, lng: float, params: ImageParams
+        self,
+        lat: float,
+        lng: float,
+        params: ImageParams,
+        *,
+        provider_id: str = "google_static",
     ) -> ProbeResult | None:
         if not self.probe_cache_enabled:
             return None
-        key = self.probe_cache_key(lat, lng, params)
+        key = self.probe_cache_key(lat, lng, params, provider_id=provider_id)
         raw = self._backend.read(key, "probe")
         if raw is None:
             return None

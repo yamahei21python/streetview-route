@@ -1,0 +1,11 @@
+.venv/
+.git/
+out/
+docs/
+tests/
+node_modules/
+.pytest_cache/
+viewer/.wrangler/
+*.log
+budget_state.json
+budget_state.json.lock

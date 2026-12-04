@@ -5,4 +5,9 @@ __pycache__/
 out/
 .env
 budget_state.json
+budget_state.json.lock
 .vercel/
+
+# wrangler local state
+.wrangler/
+.vercel

@@ -15,6 +15,7 @@ import pytest
 
 from svr.api.routes_client import RoutesClientImpl
 from svr.config import load_config
+from svr.core.errors import ConfigError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLAN_PATH = REPO_ROOT / "scripts" / "plan.py"
@@ -79,14 +80,20 @@ def _routes_payload() -> dict:
                                         "longitude": START[1],
                                     }
                                 },
-                                "polyline": {"encodedPolyline": encode_polyline([START, MID])},
+                                "endLocation": {
+                                    "latLng": {"latitude": MID[0], "longitude": MID[1]}
+                                },
+                                "navigationInstruction": {"maneuver": "DEPART"},
                             },
                             {
                                 "distanceMeters": 226,
                                 "startLocation": {
                                     "latLng": {"latitude": MID[0], "longitude": MID[1]}
                                 },
-                                "polyline": {"encodedPolyline": encode_polyline([MID, END])},
+                                "endLocation": {
+                                    "latLng": {"latitude": END[0], "longitude": END[1]}
+                                },
+                                "navigationInstruction": {"maneuver": "TURN_LEFT"},
                             },
                         ],
                     }
@@ -157,6 +164,14 @@ class FakeApis:
 def key(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("SVR_SERVER_KEY", API_KEY)
     return API_KEY
+
+
+@pytest.fixture(autouse=True)
+def _isolated_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """予算の実台帳（repo 直下）をテストで汚さない・読まない。"""
+    monkeypatch.setattr(
+        plan_cli, "_state_path", lambda raw: tmp_path / "budget_state.json"
+    )
 
 
 def _run(fake: FakeApis, tmp_path: Path, extra: list[str] | None = None) -> tuple[int, Path]:
@@ -285,17 +300,49 @@ def test_main_writes_plan_json_and_summary(
     assert payload["plan"]["estimated_images"] == sum(
         1 for sample in payload["samples"] if sample["status"] == "ok"
     )
-    assert payload["cost_estimate_usd"]["unknown"], "pricing は null なので単価不明が要る"
+    cost = payload["cost_estimate_usd"]
+    assert cost["unit_usd"]["image"] == pytest.approx(0.007)
+    assert cost["unknown"] == []
+    assert cost["free_month_caps"]["static_street_view"] == 10000
+    assert cost["this_plan_usd"]["route_call"] == pytest.approx(0.005)
+    assert cost["within_free_cap"] == {"image": True, "route_call": True}
+    # 画像は取得していない: 実使用量は増えない（予約と実取得を混ぜない）
+    assert payload["budget"]["used_month"] == 0
     assert payload["attribution"] == "Google Maps"
+    # fetch.py が manifest の provider を決められるよう、計画時の provider を残す
+    assert payload["provider"] == "google_static"
 
     captured = capsys.readouterr()
     assert "=== 撮像計画の見積" in captured.out
     assert "撮像点" in captured.out
+    assert "無料上限 10,000/月" in captured.out
+    assert "累計で内" in captured.out
 
     # 画像は取得しない: 呼ばれたのは computeRoutes と metadata のみ
     assert fake.routes_calls() == 1
     assert fake.metadata_calls() == len(payload["samples"])
     assert fake.image_fetches() == []
+
+
+def test_plan_cache_hit_counts_zero_route_calls(
+    tmp_path: Path, key: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeApis()
+    code, out = _run(fake, tmp_path)
+    assert code == 0
+    first = json.loads(out.read_text(encoding="utf-8"))
+    assert first["cost_estimate_usd"]["this_plan_usd"]["route_call"] == pytest.approx(0.005)
+    metadata_after_first = fake.metadata_calls()
+
+    # 同じ out_dir（= 同じ plan cache）でもう一度。computeRoutes は増えない
+    code, out = _run(fake, tmp_path)
+    assert code == 0
+    second = json.loads(out.read_text(encoding="utf-8"))
+    assert fake.routes_calls() == 1
+    assert fake.metadata_calls() == metadata_after_first
+    cost = second["cost_estimate_usd"]
+    assert cost["this_plan_usd"]["route_call"] == 0.0
+    assert cost["within_free_cap"]["route_call"] is True
 
 
 def test_no_image_url_is_fetched(
@@ -347,3 +394,38 @@ def test_zero_estimated_images_exits_0_with_warning(
     assert any("撮像対象 0" in warning for warning in payload["warnings"])
     captured = capsys.readouterr()
     assert "撮像計画の見積" in captured.out
+
+
+def test_route_geojson_is_written_beside_plan(tmp_path: Path, key: str) -> None:
+    # plan.json のスキーマは変えず、閲覧用の形状だけ別ファイルに出す。
+    code, out = _run(FakeApis(), tmp_path)
+    assert code == 0
+
+    geojson = out.with_suffix(".geojson")
+    assert geojson.is_file()
+    payload = json.loads(geojson.read_text(encoding="utf-8"))
+    geometry = payload["features"][0]["geometry"]
+    assert geometry["type"] == "MultiLineString"
+    assert len(geometry["coordinates"]) >= 1
+    assert len(geometry["coordinates"][0]) >= 2
+
+
+def test_cache_backend_is_local_outside_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = load_config(CONFIG_PATH)
+    monkeypatch.delenv("SVR_ENV", raising=False)
+    assert plan_cli._cache_backend(cfg) == "local"
+
+    monkeypatch.setenv("SVR_ENV", "production")
+    assert plan_cli._cache_backend(cfg) == "vercel_blob"
+
+
+def test_production_cache_without_blob_token_fails_clearly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = load_config(CONFIG_PATH)
+    monkeypatch.setenv("SVR_ENV", "production")
+    monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
+    with pytest.raises(ConfigError):
+        plan_cli._wire(cfg)

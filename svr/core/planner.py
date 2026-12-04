@@ -12,10 +12,15 @@ hit したら computeRoutes も probe も 1 回も叩かない。
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import copy
 from dataclasses import replace
 from typing import Protocol
 
 from svr.core.errors import ConfigError
+from svr.core.objective import ObjectiveWeights, score_samples
+from svr.core.imagery.base import ImageSource, PanoHit, ProviderError
+from svr.core.imagery.google_static import GoogleStaticSource
+from svr.core.store import POLYLINE_QUALITY
 from svr.core.types import (
     DensityConfig,
     GeoMath,
@@ -51,11 +56,17 @@ class PlanStore(Protocol):
     """probe cache と計画保存。key 計算は store 側の責務。"""
 
     def load_probe(
-        self, lat: float, lng: float, params: ImageParams
+        self, lat: float, lng: float, params: ImageParams, *, provider_id: str = "google_static"
     ) -> ProbeResult | None: ...
 
     def save_probe(
-        self, lat: float, lng: float, params: ImageParams, result: ProbeResult
+        self,
+        lat: float,
+        lng: float,
+        params: ImageParams,
+        result: ProbeResult,
+        *,
+        provider_id: str = "google_static",
     ) -> None: ...
 
     def plan_cache_key(
@@ -67,6 +78,9 @@ class PlanStore(Protocol):
         traffic_model: str,
         density: DensityConfig,
         image_params: ImageParams,
+        polyline_quality: str = POLYLINE_QUALITY,
+        *,
+        provider_id: str = "google_static",
     ) -> str: ...
 
     def save_plan(self, key: str, result: PlanResult) -> None: ...
@@ -92,6 +106,11 @@ def _probe_key(lat: float, lng: float, params: ImageParams) -> tuple[float, floa
     )
 
 
+def _probe_key_source(lat: float, lng: float) -> tuple[float, float]:
+    """provider の hit を sample に戻すためのキー（params 非依存）。"""
+    return (round(lat, 7), round(lng, 7))
+
+
 class Planner:
     def __init__(
         self,
@@ -102,6 +121,7 @@ class Planner:
         config: dict,
         *,
         sample_builder: SampleBuilder | None = None,
+        image_source: ImageSource | None = None,
     ) -> None:
         self._routes = routes
         self._geo = geo
@@ -109,6 +129,12 @@ class Planner:
         self._store = store
         self._config = config
         self._sample_builder: SampleBuilder = sample_builder or _default_sample_builder
+        # provider 抽象の seam。未注入なら Google Static 互換（routes client を包む）。
+        self._image_source = image_source
+        self._source: ImageSource = image_source or GoogleStaticSource(routes)
+        self._route: RouteGeometry | None = None
+        self._hits: dict[tuple[float, float], PanoHit | None] = {}
+        self._budget_capped: tuple[int, int] | None = None
 
     # ---------------------------------------------------------------- 公開
 
@@ -126,6 +152,21 @@ class Planner:
         if not traffic_model:
             raise ConfigError("config.route.traffic_model が無い")
 
+        # F: 予算残を上限に組み込む（interval 指定でも max_images は守る）。
+        original_max = density.max_images
+        density = self._cap_density(density)
+        self._budget_capped = (
+            (original_max, density.max_images)
+            if density.max_images != original_max
+            else None
+        )
+
+        # provider は 1 run 1 つ。未注入なら Google Static 互換（routes client を包む）。
+        if self._image_source is None:
+            self._source = GoogleStaticSource(self._routes, params=image_params)
+        else:
+            self._source = self._image_source
+
         # 0. plan cache。入力だけで引き、hit なら routes / probe を 1 回も叩かない。
         key: str | None = None
         if probe_cache:
@@ -137,6 +178,10 @@ class Planner:
                 traffic_model,
                 density,
                 image_params,
+                POLYLINE_QUALITY,
+                # metadata の有無で中身（captured_date/座標）が変わるため、
+                # plan cache も probe cache と同じ tag で分ける。
+                provider_id=self._probe_cache_provider_id(),
             )
             # 読み取り失敗は StorageError のまま上げる（黙って再生成しない）
             cached = self._store.load_plan(key)
@@ -175,6 +220,8 @@ class Planner:
         route = self._routes.compute_route(
             origin, destination, intermediates, travel_mode, traffic_model
         )
+        self._route = route
+        self._hits = {}
 
         # 2. 初期サンプル
         samples = list(self._sample_builder(route, density, self._geo))
@@ -186,22 +233,26 @@ class Planner:
         memo: dict[tuple[float, float, int, str], ProbeResult] = {}
         self._probe_new(samples, image_params, memo, probe_cache)
 
-        # 5. 穴適応。穴のある leg だけ間隔を詰めて新しい点を probe する
+        # 5. 穴適応。穴のある leg だけ間隔を詰めて新しい点を probe する。
+        # ただし F の目的関数が悪化するなら採用しない（コスト・重複・穴の総合）。
         rounds_used = 0
         interval = density.interval_m
         covered = 0
+        best_score = self._score(samples)
         while True:
             holes = [s for s in samples if s.status == "hole"]
             if not holes:
                 break
             if rounds_used >= density.hole_retry_rounds:
                 break
-            next_interval = max(density.min_interval_m, interval / 2.0)
+            # 指定を優先するため、再試行も min_interval_m で止めない。
+            next_interval = max(0.5, interval / 2.0)
             if next_interval >= interval - _EPS_M:
                 # これ以上詰められない。無限ループにしない
                 break
+            before = copy.deepcopy(samples)
+            covered_before = covered
             interval = next_interval
-            rounds_used += 1
             for leg_index in self._legs_with_holes(holes, leg_ranges):
                 leg = route.legs[leg_index]
                 start, end = leg_ranges[leg_index]
@@ -219,6 +270,14 @@ class Planner:
                 samples.extend(new_points)
             self._normalize(samples)
             covered += self._drop_covered_holes(samples, image_params.radius_m)
+            new_score = self._score(samples)
+            if new_score > best_score + 1e-12:
+                # 詰めても総合で良くならない。元に戻して止める。
+                samples = before
+                covered = covered_before
+                break
+            best_score = new_score
+            rounds_used += 1
 
         # 6. pano_id 重複除去（沿い距離で最初の 1 個を残す）
         duplicates = self._mark_duplicates(samples)
@@ -235,12 +294,23 @@ class Planner:
             estimated=estimated,
             covered=covered,
         )
+        if self._budget_capped is not None:
+            before, after = self._budget_capped
+            warnings.append(
+                f"予算残により撮像上限を {before} 枚から {after} 枚に制限した"
+            )
+        if travel_mode != "DRIVE":
+            # B3: WALK では trafficModel を送らない。黙って無視せず警告に残す。
+            warnings.append(
+                f"{travel_mode} では trafficModel は効かない。polyline は変わらない"
+                f"（要求値 {traffic_model}）"
+            )
 
         # 予算は「予約」1 回だけ。使用量は増やさない（dry-run）。
         if estimated > 0:
             self._guard.check_and_raise("image", estimated)
 
-        self._attach_image_urls(samples, image_params)
+        self._attach_image_urls(samples)
 
         return PlanResult(
             route=route,
@@ -252,19 +322,19 @@ class Planner:
             warnings=warnings,
         )
 
-    def _attach_image_urls(
-        self, samples: Sequence[SamplePoint], params: ImageParams
-    ) -> None:
+    def _attach_image_urls(self, samples: Sequence[SamplePoint]) -> None:
         """ok 点に URL を載せる。**この地点で課金は発生しない**。
 
-        `build_image_url` は文字列を組むだけ。課金は実際の取得時（M3 の
-        capture unit）に起き、そこで `guard.record("image", n)` が呼ばれる。
-        planner は record を呼ばない（dry-run で予算を減らさない）。
+        provider の `image_ref` は文字列（Mapillary は embed URL も）を組むだけ。
+        課金は実際の取得時（M3 の capture unit）に起き、そこで
+        `guard.record("image", n)` が呼ばれる。planner は record を呼ばない。
         """
         for sample in samples:
             if sample.status != "ok":
                 continue
-            sample.image_url = self._routes.build_image_url(sample, params)
+            hit = self._hits.get(_probe_key_source(sample.lat, sample.lng))
+            ref = self._source.image_ref(sample, hit, sample.heading_deg)
+            sample.image_url = ref.url
 
     # ---------------------------------------------------------------- 設定
 
@@ -273,6 +343,37 @@ class Planner:
         if not isinstance(value, dict):
             raise ConfigError(f"config.{name} が無いか dict でない")
         return value
+
+    def _cap_density(self, density: DensityConfig) -> DensityConfig:
+        """予算残と max_images の小さい方で上限を切る（F の制約）。"""
+        remaining = getattr(self._guard, "remaining", None)
+        if not callable(remaining):
+            return density
+        month_rest, day_rest = remaining("image")
+        # remaining() は (month_rest, day_rest)。厳しい方を使う。
+        cap = min(density.max_images, month_rest, day_rest)
+        if cap >= density.max_images:
+            return density
+        return replace(density, max_images=max(cap, 0))
+
+    def _image_price_usd(self) -> float:
+        pricing = self._config.get("pricing")
+        if not isinstance(pricing, dict):
+            return 0.0
+        value = pricing.get("static_street_view_unit_usd")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 0.0
+        return max(float(value), 0.0)
+
+    def _score(self, samples: Sequence[SamplePoint]) -> float:
+        """重複・穴を判定したコピーで目的関数を評価する（元を汚さない）。"""
+        rows = copy.deepcopy(list(samples))
+        self._mark_duplicates(rows)
+        return score_samples(
+            rows,
+            image_price_usd=self._image_price_usd(),
+            weights=ObjectiveWeights.from_config(self._config),
+        )
 
     # ---------------------------------------------------------------- 幾何
 
@@ -333,14 +434,60 @@ class Planner:
             return cached
         stored: ProbeResult | None = None
         if probe_cache:
-            stored = self._store.load_probe(lat, lng, params)
+            stored = self._store.load_probe(
+                lat, lng, params, provider_id=self._probe_cache_provider_id()
+            )
         result = stored
         if result is None:
-            result = self._routes.probe_image_availability(lat, lng, params)
+            result = self._probe_via_source(lat, lng)
             if probe_cache:
-                self._store.save_probe(lat, lng, params, result)
+                self._store.save_probe(
+                    lat,
+                    lng,
+                    params,
+                    result,
+                    provider_id=self._probe_cache_provider_id(),
+                )
         memo[key] = result
         return result
+
+    def _probe_cache_provider_id(self) -> str:
+        """probe cache の識別子。provider が自己申告する tag を優先する。
+
+        google_web は metadata の有無で結果の中身が変わるため、
+        provider_id ではなく tag（key 有無を含む）で cache を分ける。
+        """
+        tag = getattr(self._source, "probe_cache_tag", None)
+        if isinstance(tag, str) and tag:
+            return tag
+        return self._source.provider_id
+
+    def _probe_via_source(self, lat: float, lng: float) -> ProbeResult:
+        """provider 抽象へ probe を委譲する。判定ロジックはここでは変えない。"""
+        hits = self._source.plan_probes(self._route, [(lat, lng)])
+        if len(hits) != 1:
+            # 1 点頼んで 0 件/複数件は provider の契約違反。穴にも cache にもしない。
+            raise ProviderError(
+                f"{self._source.provider_id}: probe の応答が 1 点分でない"
+                f"（{len(hits)} 件）"
+            )
+        hit = hits[0]
+        self._hits[_probe_key_source(lat, lng)] = hit
+        if hit is None:
+            raw_status = "found=False"
+            status_lookup = getattr(self._source, "probe_status", None)
+            if callable(status_lookup):
+                raw_status = status_lookup(lat, lng) or raw_status
+            return ProbeResult(found=False, raw_status=raw_status)
+        return ProbeResult(
+            found=True,
+            pano_id=hit.pano_id or None,
+            pano_lat=hit.lat,
+            pano_lng=hit.lng,
+            captured_date=hit.captured_date,
+            copyright=hit.copyright,
+            raw_status=hit.raw_status or "OK",
+        )
 
     def _apply(self, sample: SamplePoint, result: ProbeResult, params: ImageParams) -> None:
         sample.pano_id = result.pano_id
@@ -351,29 +498,33 @@ class Planner:
         if not result.found:
             sample.status = "hole"
             sample.offset_m = None
+            label = getattr(self._source, "hole_label", "Street View")
             sample.skip_reason = (
-                "Street View のパノラマが見つからない"
+                f"{label} のパノラマが見つからない"
                 f"（metadata status={result.raw_status or 'found=False'}）"
             )
             return
 
-        if result.pano_lat is None or result.pano_lng is None:
+        if result.pano_lat is not None and result.pano_lng is not None:
+            offset = self._geo.distance_m(
+                (sample.lat, sample.lng), (result.pano_lat, result.pano_lng)
+            )
+            sample.offset_m = offset
+            if offset > params.radius_m:
+                sample.status = "hole"
+                sample.skip_reason = (
+                    f"パノラマ位置が撮像点から {offset:.1f} m 離れている"
+                    f"（上限 {params.radius_m} m を超過）"
+                )
+                return
+        elif getattr(self._source, "reports_pano_position", True):
             sample.status = "hole"
             sample.offset_m = None
             sample.skip_reason = "パノラマ座標が無く撮像点との隔たりを確認できない"
             return
-
-        offset = self._geo.distance_m(
-            (sample.lat, sample.lng), (result.pano_lat, result.pano_lng)
-        )
-        sample.offset_m = offset
-        if offset > params.radius_m:
-            sample.status = "hole"
-            sample.skip_reason = (
-                f"パノラマ位置が撮像点から {offset:.1f} m 離れている"
-                f"（上限 {params.radius_m} m を超過）"
-            )
-            return
+        else:
+            # google_web で metadata が ZERO_RESULTS の pano（座標不明）。距離は検証しない。
+            sample.offset_m = None
 
         sample.status = "ok"
         sample.skip_reason = None

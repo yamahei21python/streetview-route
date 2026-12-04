@@ -244,6 +244,58 @@ def test_plan_key_is_order_sensitive(tmp_path: Path) -> None:
     assert reversed_key != _key(store)
 
 
+def test_plan_key_ignores_traffic_model(tmp_path: Path) -> None:
+    # A2: trafficModel は duration にだけ効く。key を分けると同じ route で 2 回課金になる
+    store = _store(tmp_path)
+    origin, destination, intermediates = _places()
+
+    def key(model: str) -> str:
+        return store.plan_cache_key(
+            origin,
+            destination,
+            intermediates,
+            "DRIVE",
+            model,
+            DensityConfig(),
+            ImageParams(),
+        )
+
+    assert key("TRAFFIC_FREE") == key("BEST_GUESS")
+
+
+def test_plan_key_changes_with_polyline_quality(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    origin, destination, intermediates = _places()
+
+    def key(quality: str) -> str:
+        return store.plan_cache_key(
+            origin,
+            destination,
+            intermediates,
+            "WALK",
+            "TRAFFIC_FREE",
+            DensityConfig(),
+            ImageParams(),
+            quality,
+        )
+
+    assert key("HIGH_QUALITY") == _key(store)  # 既定は request に送る値
+    assert key("HIGH_QUALITY") != key("OVERVIEW")
+
+
+def test_plan_key_includes_intermediates(tmp_path: Path) -> None:
+    # intermediates は via: true（pass-through）で送る。key にも via の値が入る
+    store = _store(tmp_path)
+    origin, destination, intermediates = _places()
+    with_via = store.plan_cache_key(
+        origin, destination, intermediates, "WALK", "TRAFFIC_FREE", DensityConfig(), ImageParams()
+    )
+    without = store.plan_cache_key(
+        origin, destination, [], "WALK", "TRAFFIC_FREE", DensityConfig(), ImageParams()
+    )
+    assert with_via != without
+
+
 def test_plan_read_failure_raises_storage_error(tmp_path: Path) -> None:
     store = _store(tmp_path)
     key = _key(store)
@@ -326,16 +378,14 @@ def test_local_backend_requires_root() -> None:
         PlanStore()
 
 
-def test_blob_backend_requires_token_and_is_not_implemented(tmp_path: Path) -> None:
+def test_blob_backend_requires_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
     with pytest.raises(ConfigError):
         PlanStore(backend="vercel_blob")
 
+    # token 明示なら構築できる（転送は tests/test_acquire.py の MockTransport 側）
     store = PlanStore(backend="vercel_blob", blob_token="test-token")
-    key = _key(_store(tmp_path))
-    with pytest.raises(NotImplementedError):
-        store.load_plan(key)
-    with pytest.raises(NotImplementedError):
-        store.save_plan(key, _plan())
+    assert store.backend_name == "vercel_blob"
 
 
 def test_bad_key_rejected(tmp_path: Path) -> None:

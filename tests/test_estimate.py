@@ -1,11 +1,16 @@
 """U-estimate のテスト。ネットワークなし。合成 PlanResult だけ使う。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from svr.config import load_config, pricing_from_config
 from svr.core.estimate import (
     ATTRIBUTION,
+    FREE_NOTE,
     IMAGE_PRICE_KEY,
+    MAP_LOAD_PRICE_KEY,
     NOTE,
     ROUTE_PRICE_KEY,
     build_estimate,
@@ -18,6 +23,9 @@ from svr.core.types import (
     RouteGeometry,
     SamplePoint,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REAL_CONFIG = REPO_ROOT / "config.yaml"
 
 TOP_KEYS = {
     "route",
@@ -154,7 +162,13 @@ def test_section_keys_fixed() -> None:
         "interval_m_used",
     }
     assert set(estimate["dropped"]) == {"duplicate", "hole", "by_max_images"}
-    assert set(estimate["cost_estimate_usd"]) == {"image", "route_call", "total", "unknown"}
+    assert set(estimate["cost_estimate_usd"]) == {
+        "unit_usd",
+        "this_plan_usd",
+        "free_month_caps",
+        "unknown",
+        "note",
+    }
     assert set(estimate["budget"]) == {
         "images_per_day",
         "images_per_month",
@@ -244,34 +258,53 @@ def test_estimated_images_mismatch_raises() -> None:
 
 # ---------------------------------------------------------------- 単価
 
+CAPS = {"static_street_view": 10000, "compute_routes": 10000, "map_load": 10000}
+PRICING = {
+    IMAGE_PRICE_KEY: 0.007,
+    ROUTE_PRICE_KEY: 0.005,
+    MAP_LOAD_PRICE_KEY: 0.007,
+    "free_month_caps": CAPS,
+    "currency": "USD",
+}
+
 
 def test_unit_prices_missing_marks_unknown() -> None:
     estimate = build_estimate(make_result(), {IMAGE_PRICE_KEY: None, ROUTE_PRICE_KEY: None})
     cost = estimate["cost_estimate_usd"]
-    assert cost["image"] is None
-    assert cost["route_call"] is None
-    assert cost["total"] is None
-    assert set(cost["unknown"]) == {IMAGE_PRICE_KEY, ROUTE_PRICE_KEY}
+    assert cost["unit_usd"]["image"] is None
+    assert cost["unit_usd"]["route_call"] is None
+    assert cost["this_plan_usd"]["image"] is None
+    assert cost["this_plan_usd"]["route_call"] is None
+    assert cost["this_plan_usd"]["total"] is None
+    assert set(cost["unknown"]) == {IMAGE_PRICE_KEY, ROUTE_PRICE_KEY, MAP_LOAD_PRICE_KEY}
     # 0.0 で埋めていないこと
-    assert 0.0 not in (cost["image"], cost["route_call"], cost["total"])
+    assert 0.0 not in (
+        cost["this_plan_usd"]["image"],
+        cost["this_plan_usd"]["route_call"],
+        cost["this_plan_usd"]["total"],
+    )
 
 
 def test_partial_price_keeps_known_amount_and_flags_unknown() -> None:
     estimate = build_estimate(make_result(), {ROUTE_PRICE_KEY: 0.005})
     cost = estimate["cost_estimate_usd"]
-    assert cost["route_call"] == pytest.approx(0.005)
-    assert cost["image"] is None
-    assert cost["total"] is None
-    assert cost["unknown"] == [IMAGE_PRICE_KEY]
+    assert cost["this_plan_usd"]["route_call"] == pytest.approx(0.005)
+    assert cost["this_plan_usd"]["image"] is None
+    assert cost["this_plan_usd"]["total"] is None
+    assert cost["unknown"] == [IMAGE_PRICE_KEY, MAP_LOAD_PRICE_KEY]
 
 
 def test_unit_prices_present_computes_amounts() -> None:
-    pricing = {IMAGE_PRICE_KEY: 0.007, ROUTE_PRICE_KEY: 0.005}
-    estimate = build_estimate(make_result(), pricing)
+    estimate = build_estimate(make_result(), PRICING)
     cost = estimate["cost_estimate_usd"]
-    assert cost["image"] == pytest.approx(5 * 0.007)
-    assert cost["route_call"] == pytest.approx(0.005)
-    assert cost["total"] == pytest.approx(5 * 0.007 + 0.005)
+    assert cost["unit_usd"] == {
+        "image": 0.007,
+        "route_call": 0.005,
+        "map_load": 0.007,
+    }
+    assert cost["this_plan_usd"]["image"] == pytest.approx(5 * 0.007)
+    assert cost["this_plan_usd"]["route_call"] == pytest.approx(0.005)
+    assert cost["this_plan_usd"]["total"] == pytest.approx(5 * 0.007 + 0.005)
     assert cost["unknown"] == []
 
 
@@ -279,7 +312,7 @@ def test_image_cost_scales_with_estimated_images() -> None:
     pricing = {IMAGE_PRICE_KEY: 0.01, ROUTE_PRICE_KEY: 0.0}
     estimate = build_estimate(make_result(), pricing)
     cost = estimate["cost_estimate_usd"]
-    assert cost["image"] == pytest.approx(
+    assert cost["this_plan_usd"]["image"] == pytest.approx(
         estimate["plan"]["estimated_images"] * 0.01
     )
 
@@ -287,6 +320,107 @@ def test_image_cost_scales_with_estimated_images() -> None:
 def test_bad_price_type_raises() -> None:
     with pytest.raises(ValueError):
         build_estimate(make_result(), {IMAGE_PRICE_KEY: "0.007"})
+
+
+# ---------------------------------------------------------------- 無料上限
+
+def test_free_caps_copied_from_pricing() -> None:
+    cost = build_estimate(make_result(), PRICING)["cost_estimate_usd"]
+    assert cost["free_month_caps"] == CAPS
+
+
+def test_free_caps_absent_stays_none_without_zero_fill() -> None:
+    cost = build_estimate(make_result(), {})["cost_estimate_usd"]
+    assert cost["free_month_caps"] == {
+        "static_street_view": None,
+        "compute_routes": None,
+        "map_load": None,
+    }
+    assert "within_free_cap" not in cost
+
+
+def test_within_free_cap_true_when_usage_plus_plan_fits() -> None:
+    cost = build_estimate(
+        make_result(), PRICING, usage={"image": 10, "route_call": 3}
+    )["cost_estimate_usd"]
+    assert cost["within_free_cap"] == {"image": True, "route_call": True}
+
+
+def test_within_free_cap_false_when_over_10000() -> None:
+    cost = build_estimate(
+        make_result(), PRICING, usage={"image": 9996, "route_call": 0}
+    )["cost_estimate_usd"]
+    # 9996 + 5 = 10001 > 10000
+    assert cost["within_free_cap"]["image"] is False
+    assert cost["within_free_cap"]["route_call"] is True
+
+
+def test_within_free_cap_boundary_is_inclusive() -> None:
+    cost = build_estimate(
+        make_result(), PRICING, usage={"image": 9995, "route_call": 9999}
+    )["cost_estimate_usd"]
+    # 9995 + 5 = 10000 と 9999 + 1 = 10000 はどちらも上限内
+    assert cost["within_free_cap"] == {"image": True, "route_call": True}
+
+    over = build_estimate(
+        make_result(), PRICING, usage={"image": 9995, "route_call": 10000}
+    )["cost_estimate_usd"]
+    assert over["within_free_cap"]["route_call"] is False
+
+
+def test_within_free_cap_uses_route_calls_not_constant() -> None:
+    cost = build_estimate(
+        make_result(), PRICING, usage={"image": 0, "route_call": 0}, route_calls=0
+    )["cost_estimate_usd"]
+    assert cost["this_plan_usd"]["route_call"] == 0.0
+    assert cost["within_free_cap"]["route_call"] is True
+
+
+def test_within_free_cap_absent_when_usage_missing() -> None:
+    cost = build_estimate(make_result(), PRICING)["cost_estimate_usd"]
+    assert "within_free_cap" not in cost
+    assert cost["note"] == FREE_NOTE
+    assert "全プロジェクト合算" in cost["note"]
+
+
+def test_within_free_cap_skips_unknown_count() -> None:
+    # usage に image が無ければ image の判定は出さない（0 と仮定しない）
+    cost = build_estimate(
+        make_result(), PRICING, usage={"route_call": 0}
+    )["cost_estimate_usd"]
+    assert cost["within_free_cap"] == {"route_call": True}
+
+
+def test_free_caps_non_mapping_raises() -> None:
+    with pytest.raises(ValueError):
+        build_estimate(make_result(), {"free_month_caps": [10000]})
+
+
+def test_negative_usage_raises() -> None:
+    with pytest.raises(ValueError):
+        build_estimate(make_result(), PRICING, usage={"image": -1})
+
+
+def test_bool_usage_raises() -> None:
+    with pytest.raises(ValueError):
+        build_estimate(make_result(), PRICING, usage={"image": True})
+
+
+def test_negative_route_calls_raises() -> None:
+    with pytest.raises(ValueError):
+        build_estimate(make_result(), PRICING, route_calls=-1)
+
+
+def test_real_config_pricing_feeds_estimate() -> None:
+    pricing = pricing_from_config(load_config(REAL_CONFIG))
+    cost = build_estimate(
+        make_result(), pricing, usage={"image": 0, "route_call": 0}
+    )["cost_estimate_usd"]
+    assert cost["unit_usd"] == {"image": 0.007, "route_call": 0.005, "map_load": 0.007}
+    assert cost["free_month_caps"] == CAPS
+    assert cost["within_free_cap"] == {"image": True, "route_call": True}
+    assert cost["unknown"] == []
+    assert cost["this_plan_usd"]["total"] == pytest.approx(0.04)
 
 
 # ---------------------------------------------------------------- 予算
@@ -386,12 +520,32 @@ def test_render_summary_shows_counts_and_unknown_price() -> None:
 
 
 def test_render_summary_shows_amounts_when_prices_known() -> None:
-    pricing = {IMAGE_PRICE_KEY: 0.007, ROUTE_PRICE_KEY: 0.005}
-    text = render_summary(build_estimate(make_result(), pricing))
+    text = render_summary(build_estimate(make_result(), PRICING))
     assert "$0.0350" in text
     assert "$0.0050" in text
     assert "$0.0400" in text
     assert "単価不明" not in text
+
+
+def test_render_summary_shows_list_price_and_free_cap_within() -> None:
+    text = render_summary(
+        build_estimate(make_result(), PRICING, usage={"image": 0, "route_call": 0})
+    )
+    assert "list price 相当: $0.0400" in text
+    assert "無料上限 10,000/月" in text
+    assert "累計で内" in text
+
+
+def test_render_summary_shows_outside_free_cap() -> None:
+    text = render_summary(
+        build_estimate(make_result(), PRICING, usage={"image": 9999, "route_call": 0})
+    )
+    assert "累計で外" in text
+
+
+def test_render_summary_shows_unknown_when_usage_missing() -> None:
+    text = render_summary(build_estimate(make_result(), PRICING))
+    assert "累計不明" in text
 
 
 def test_render_summary_shows_warnings() -> None:

@@ -36,7 +36,7 @@ def _client(handler: httpx.MockTransport) -> httpx.Client:
 
 
 def _routes_payload() -> dict[str, Any]:
-    """step 境界を startLocation と step polyline の両方で与える（両分岐を踏む）。"""
+    """CONTRACT-R3 B2 の mask が要求する範囲だけを持つ新 shape（step polyline は無い）。"""
     return {
         "routes": [
             {
@@ -45,17 +45,25 @@ def _routes_payload() -> dict[str, Any]:
                     {
                         "distanceMeters": 250,
                         "polyline": {"encodedPolyline": "LEG_A"},
+                        "startLocation": {"latLng": {"latitude": 35.0, "longitude": 139.0}},
+                        "endLocation": {"latLng": {"latitude": 35.002, "longitude": 139.002}},
                         "steps": [
                             {
                                 "distanceMeters": 100,
                                 "startLocation": {
                                     "latLng": {"latitude": 35.0, "longitude": 139.0}
                                 },
-                                "navigationPoints": [],
+                                "endLocation": {
+                                    "latLng": {"latitude": 35.002, "longitude": 139.002}
+                                },
+                                "navigationInstruction": {"maneuver": "DEPART"},
                             },
                             {
                                 "distanceMeters": 150,
-                                "polyline": {"encodedPolyline": "STEP_B"},
+                                "startLocation": {
+                                    "latLng": {"latitude": 35.002, "longitude": 139.002}
+                                },
+                                "navigationInstruction": {"maneuver": "TURN_LEFT"},
                             },
                         ],
                     }
@@ -66,12 +74,18 @@ def _routes_payload() -> dict[str, Any]:
 
 
 def _geo() -> FakeGeo:
-    return FakeGeo(
-        {
-            "LEG_A": [(35.0, 139.0), (35.002, 139.002)],
-            "STEP_B": [(35.002, 139.002), (35.003, 139.003)],
-        }
-    )
+    return FakeGeo({"LEG_A": [(35.0, 139.0), (35.002, 139.002)]})
+
+
+# B1 が送ってよい 6 キー。これ以外は proto3 JSON の未知フィールドとして拒否されうる。
+ALLOWED_BODY_KEYS = {
+    "origin",
+    "destination",
+    "intermediates",
+    "travelMode",
+    "polylineQuality",
+    "trafficModel",
+}
 
 
 # ---------------------------------------------------------------- routes
@@ -100,7 +114,7 @@ def test_compute_route_builds_route_geometry() -> None:
     leg = result.legs[0]
     assert leg.points == ((35.0, 139.0), (35.002, 139.002))
     assert leg.distance_m == 250.0
-    # step 境界は startLocation 優先、無ければ step polyline の先頭
+    # step 境界は startLocation から作る（step polyline は mask に無い）
     assert leg.maneuver_points == ((35.0, 139.0), (35.002, 139.002))
 
     assert len(captured) == 1
@@ -111,27 +125,38 @@ def test_compute_route_builds_route_geometry() -> None:
     assert request.headers["X-Goog-FieldMask"] == FIELD_MASK
     assert request.headers["Content-Type"] == "application/json"
 
-    # 契約の 5 フィールドが mask から落ちていない
-    for field in (
-        "routes.legs.polyline.encodedPolyline",
-        "routes.legs.distanceMeters",
-        "routes.legs.steps.distanceMeters",
-        "routes.legs.steps.navigationPoints",
+    # B2 の 9 名と完全一致（増減は CONTRACT-R3 の改訂時だけ）
+    assert FIELD_MASK.split(",") == [
         "routes.distanceMeters",
-    ):
-        assert field in FIELD_MASK
+        "routes.legs.distanceMeters",
+        "routes.legs.polyline.encodedPolyline",
+        "routes.legs.startLocation",
+        "routes.legs.endLocation",
+        "routes.legs.steps.distanceMeters",
+        "routes.legs.steps.startLocation",
+        "routes.legs.steps.endLocation",
+        "routes.legs.steps.navigationInstruction.maneuver",
+    ]
+    assert "routes.legs.steps.navigationPoints" not in FIELD_MASK
 
     body = json.loads(request.content)
+    # 未知フィールドを送らない（B1 の 6 キーの部分集合）。drivingOptions は v2 に存在しない
+    assert set(body) <= ALLOWED_BODY_KEYS
+    assert "drivingOptions" not in body
     assert body["origin"] == {"location": {"latLng": {"latitude": 35.0, "longitude": 139.0}}}
-    assert body["destination"] == {"location": {"address": "東京駅"}}
+    assert body["destination"] == {"address": "東京駅"}
     assert body["intermediates"] == [
-        {"location": {"latLng": {"latitude": 35.001, "longitude": 139.001}}}
+        {
+            "location": {"latLng": {"latitude": 35.001, "longitude": 139.001}},
+            "via": True,  # pass-through。legs を N+1 本に分裂させない
+        }
     ]
     assert body["travelMode"] == "DRIVE"
-    assert body["drivingOptions"] == {"trafficModel": "BEST_GUESS"}
+    assert body["polylineQuality"] == "HIGH_QUALITY"
+    assert body["trafficModel"] == "BEST_GUESS"  # トップレベル
 
 
-def test_compute_route_walk_has_no_driving_options() -> None:
+def test_compute_route_walk_has_no_traffic_model() -> None:
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -148,8 +173,13 @@ def test_compute_route_walk_has_no_driving_options() -> None:
             "TRAFFIC_FREE",
         )
 
-    assert "drivingOptions" not in bodies[0]
-    assert "intermediates" not in bodies[0]
+    body = bodies[0]
+    assert set(body) <= ALLOWED_BODY_KEYS
+    assert "drivingOptions" not in body
+    assert "trafficModel" not in body  # WALK では trafficModel を受け付けない
+    assert "intermediates" not in body
+    assert "via" not in body  # intermediates が無いとき via も付けない
+    assert body["polylineQuality"] == "HIGH_QUALITY"
     assert result.travel_mode == "WALK"
     assert result.traffic_model == "TRAFFIC_FREE"
 
@@ -277,7 +307,7 @@ def test_compute_route_missing_distance_key_raises_route_error() -> None:
 
     with _client(httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
         routes = RoutesClientImpl(_geo(), client=client, key="test-key")
-        with pytest.raises(RouteError):
+        with pytest.raises(RouteError) as excinfo:
             routes.compute_route(
                 Place(label="a", lat=35.0, lng=139.0),
                 Place(label="b", lat=35.01, lng=139.01),
@@ -285,6 +315,9 @@ def test_compute_route_missing_distance_key_raises_route_error() -> None:
                 "DRIVE",
                 "BEST_GUESS",
             )
+
+    # ルート全体の distanceMeters は欠落を許容しない（欠落を distance 0 に化かさない）
+    assert "distanceMeters" in str(excinfo.value)
 
 
 def test_compute_route_broken_polyline_raises_route_error() -> None:
@@ -301,6 +334,70 @@ def test_compute_route_broken_polyline_raises_route_error() -> None:
                 [],
                 "DRIVE",
                 "BEST_GUESS",
+            )
+
+
+def test_compute_route_tolerates_missing_step_distance_and_start() -> None:
+    # A5: steps[].distanceMeters / startLocation は mask に書いても応答から省略されうる
+    payload = {
+        "routes": [
+            {
+                "distanceMeters": 250,
+                "legs": [
+                    {
+                        "distanceMeters": 250,
+                        "polyline": {"encodedPolyline": "LEG_A"},
+                        "steps": [
+                            {"navigationInstruction": {"maneuver": "DEPART"}},
+                            {"navigationInstruction": {"maneuver": "TURN_LEFT"}},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    with _client(httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
+        routes = RoutesClientImpl(_geo(), client=client, key="test-key")
+        result = routes.compute_route(
+            Place(label="a", lat=35.0, lng=139.0),
+            Place(label="b", lat=35.01, lng=139.01),
+            [],
+            "WALK",
+            "TRAFFIC_FREE",
+        )
+
+    assert result.total_distance_m == 250.0
+    assert result.legs[0].points == ((35.0, 139.0), (35.002, 139.002))
+    # 逆算しない: 取れない境界点は None（ここでは空 tuple）
+    assert result.legs[0].maneuver_points == ()
+
+
+def test_compute_route_empty_steps_raises_route_error() -> None:
+    payload = {
+        "routes": [
+            {
+                "distanceMeters": 250,
+                "legs": [
+                    {
+                        "distanceMeters": 250,
+                        "polyline": {"encodedPolyline": "LEG_A"},
+                        "steps": [],
+                    }
+                ],
+            }
+        ]
+    }
+
+    with _client(httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
+        routes = RoutesClientImpl(_geo(), client=client, key="test-key")
+        with pytest.raises(RouteError):
+            routes.compute_route(
+                Place(label="a", lat=35.0, lng=139.0),
+                Place(label="b", lat=35.01, lng=139.01),
+                [],
+                "WALK",
+                "TRAFFIC_FREE",
             )
 
 

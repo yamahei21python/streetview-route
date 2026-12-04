@@ -212,7 +212,9 @@ ensure_budget() {
   # 予算は「通知」であり上限で止める機能ではない。実停止は quota 側で行う。
   # --budget-amount は通貨省略時に請求先通貨。通貨付きは請求先と一致必須。
   say "budget: ${BUDGET_AMOUNT} (請求先の通貨)"
-  run gcloud billing budgets create \
+  # 予算は非致命: 通知専用の機能で、実停止は quota が担う。
+  # 失敗で set -e により quota 案内と検証手順まで到達しなくなると困る。
+  if ! run gcloud billing budgets create \
     --billing-account="$BILLING_ACCOUNT" \
     --display-name="svr-monthly-budget" \
     --budget-amount="$BUDGET_AMOUNT" \
@@ -220,7 +222,10 @@ ensure_budget() {
     --filter-projects="projects/$PROJECT_ID" \
     --threshold-rule=percent=0.5 \
     --threshold-rule=percent=0.9 \
-    --threshold-rule=percent=1.0
+    --threshold-rule=percent=1.0; then
+    printf 'budget 作成をスキップ（setup は続行）。Console で手動: https://console.cloud.google.com/budgets\n' >&2
+    return 0
+  fi
   cat <<'EOF'
 注意: 通貨は請求先アカウントに従う。5 USD 相当にしたいのに請求先が JPY なら --budget=800 のように円での数値で渡す。
 EOF

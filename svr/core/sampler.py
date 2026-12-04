@@ -23,11 +23,23 @@ _MANEUVER_MATCH_DEG = 1e-4
 
 _DIST_EPS_M = 1e-9
 _BISECT_ITERS = 64
+# 枚数指定を優先するときの探索下限（m）。min_interval_m では打ち切らない。
+_SEARCH_FLOOR_M = 0.5
+
+# カーブ密度。局所の方位変化（前後 ±window の2区間）で間隔を縮める。
+_CURVE_WINDOW_M = 12.0
+_CURVE_MEDIUM_DEG = 20.0
+_CURVE_SHARP_DEG = 45.0
+_CURVE_MEDIUM_FACTOR = 0.5
+_CURVE_SHARP_FACTOR = 1.0 / 3.0
+# heading の中心差分の半幅（m）。前後 ±この距離の2点を結ぶ方位 = 局所の道路方向。
+# 次サンプルへの弦だとコーナーで道路をショートカットするため、局所接線で代用する。
+_HEADING_HALF_SPAN_M = 15.0
 
 
 @dataclass
 class _Candidate:
-    """整列・間引き前の中間点。heading は最後の 1 点のフォールバック用。"""
+    """整列・間引き前の中間点。heading は退化時の局所方位フォールバック。"""
 
     distance_m: float
     point: Point
@@ -53,7 +65,7 @@ def build_samples(route: RouteGeometry, density: DensityConfig, geo: GeoMath) ->
         return []
 
     # 3/4. target_images に寄せる間隔を [min_interval_m, 最大 leg 長] から選ぶ。
-    interval = _choose_interval(plans, density)
+    interval = _choose_interval(plans, density, geo)
 
     # 1/2. maneuver は必ず、残りは interval で leg 内補間。
     candidates: list[_Candidate] = []
@@ -61,7 +73,7 @@ def build_samples(route: RouteGeometry, density: DensityConfig, geo: GeoMath) ->
         for d in plan.maneuver_distances:
             p, h = geo.point_at_distance(plan.points, plan.cumulative, d)
             candidates.append(_Candidate(plan.offset_m + d, p, h, "maneuver"))
-        for d in _leg_positions(plan, interval):
+        for d in _leg_positions(plan, interval, geo, density.curvature_adapt):
             p, h = geo.point_at_distance(plan.points, plan.cumulative, d)
             candidates.append(_Candidate(plan.offset_m + d, p, h, "interval"))
 
@@ -75,7 +87,8 @@ def build_samples(route: RouteGeometry, density: DensityConfig, geo: GeoMath) ->
     candidates.sort(key=lambda c: (c.distance_m, 0 if c.kind == "maneuver" else 1))
 
     # 7/8. heading と index、status は pending のまま。
-    return _finalize(candidates, geo)
+    route_points, route_cumulative = _concat_legs(plans)
+    return _finalize(candidates, geo, route_points, route_cumulative)
 
 
 # ------------------------------------------------------------------ 入力検証
@@ -102,6 +115,9 @@ def _prepare(route: RouteGeometry, geo: GeoMath) -> list[_LegPlan]:
         points = tuple(leg.points)
         if not points:
             raise ValueError("leg.points is empty; geometry is invalid")
+        if len(points) < 2:
+            # heading も沿い距離も決まらない。0 方位に化かさず明示的に拒否する。
+            raise ValueError("leg.points must have >= 2 points to define a heading")
 
         cumulative = [float(x) for x in geo.cumulative_distances(points)]
         if len(cumulative) != len(points):
@@ -116,6 +132,9 @@ def _prepare(route: RouteGeometry, geo: GeoMath) -> list[_LegPlan]:
         maneuver_distances = _unique_sorted(lengths, _DIST_EPS_M)
 
         length_m = cumulative[-1]
+        if length_m <= _DIST_EPS_M:
+            # 全頂点が同一。point_at_distance が 0 方位を返し、黙って嘘をつく。
+            raise ValueError("leg length must be > 0; polyline is degenerate")
         plans.append(
             _LegPlan(
                 leg=leg,
@@ -141,33 +160,84 @@ def _match_vertex_distance(point: Point, points: tuple[Point, ...], cumulative: 
 # ------------------------------------------------------------------ 間隔
 
 
-def _leg_positions(plan: _LegPlan, interval: float) -> list[float]:
-    """leg 内の interval 点（leg 終端は含めないので境界を跨がない）。"""
+def _local_turn_deg(plan: _LegPlan, distance_m: float, geo: GeoMath) -> float:
+    """distance_m の前後 ±window の方位変化（0..180）。"""
+    half = _CURVE_WINDOW_M
+    start = max(0.0, distance_m - half)
+    end = min(plan.length_m, distance_m + half)
+    if end - start <= 1.0:
+        return 0.0
+    mid = (start + end) / 2.0
+    p0, _ = geo.point_at_distance(plan.points, plan.cumulative, start)
+    p1, _ = geo.point_at_distance(plan.points, plan.cumulative, mid)
+    p2, _ = geo.point_at_distance(plan.points, plan.cumulative, end)
+    h1 = geo.bearing_deg(p0, p1)
+    h2 = geo.bearing_deg(p1, p2)
+    diff = (h2 - h1 + 180.0) % 360.0 - 180.0
+    return abs(diff)
+
+
+def _curve_factor(plan: _LegPlan, distance_m: float, geo: GeoMath) -> float:
+    turn = _local_turn_deg(plan, distance_m, geo)
+    if turn >= _CURVE_SHARP_DEG:
+        return _CURVE_SHARP_FACTOR
+    if turn >= _CURVE_MEDIUM_DEG:
+        return _CURVE_MEDIUM_FACTOR
+    return 1.0
+
+
+def _leg_positions(
+    plan: _LegPlan,
+    interval: float,
+    geo: GeoMath,
+    curvature_adapt: bool = False,
+) -> list[float]:
+    """leg 内の interval 点（leg 終端は含めないので境界を跨がない）。
+
+    `curvature_adapt` のとき、曲がりが強い地点ほど次の間隔を短くする。
+    直線は interval のまま。maneuver の近傍は重複するので置かない。
+    """
     positions: list[float] = []
     limit = plan.length_m - _DIST_EPS_M
-    k = 1
+    d = 0.0
     while True:
-        d = interval * k
+        step = interval
+        if curvature_adapt:
+            step = interval * _curve_factor(plan, d, geo)
+        d += step
         if d >= limit:
             break
         if not _near_any(d, plan.maneuver_distances, _DIST_EPS_M):
             positions.append(d)
-        k += 1
     return positions
 
 
-def _choose_interval(plans: list[_LegPlan], density: DensityConfig) -> float:
-    """target_images を超えない最小の間隔を選ぶ（下限 min_interval_m）。"""
-    lo = density.min_interval_m
-    hi = max([lo] + [p.length_m for p in plans])
+def _choose_interval(
+    plans: list[_LegPlan], density: DensityConfig, geo: GeoMath
+) -> float:
+    """target_images を超えない最小の間隔を選ぶ（下限 min_interval_m）。
+
+    `target_images == 0` は「間隔指定モード」: interval_m をそのまま使う。
+    """
+    hi = max([_SEARCH_FLOOR_M] + [p.length_m for p in plans])
     target = density.target_images
     n_maneuver = _unique_maneuver_count(plans)
 
+    if target <= 0:
+        # 間隔指定を優先。min_interval_m でも切り上げない。
+        return min(max(density.interval_m, _SEARCH_FLOOR_M), hi)
+
+    # 枚数指定を優先。min_interval_m は探索の下限にしない。
+    lo = _SEARCH_FLOOR_M
+
     def total(interval: float) -> int:
-        return n_maneuver + sum(len(_leg_positions(p, interval)) for p in plans)
+        return n_maneuver + sum(
+            len(_leg_positions(p, interval, geo, density.curvature_adapt))
+            for p in plans
+        )
 
     if total(lo) <= target:
-        # 目標未満: 下限まで詰めて目標に寄せる（下限割れしない）。
+        # 最小間隔でも目標に届かない（maneuver が少ない等）。これ以上は詰めない。
         return lo
     if total(hi) <= target:
         # 目標超過: 下限超で目標を満たす最小間隔まで広げる。
@@ -228,16 +298,37 @@ def _thin(candidates: list[_Candidate], max_images: int) -> list[_Candidate]:
     return maneuvers + selected
 
 
-def _finalize(candidates: list[_Candidate], geo: GeoMath) -> list[SamplePoint]:
+def _concat_legs(plans: list[_LegPlan]) -> tuple[list[Point], list[float]]:
+    """leg を 1 本の polyline に連結する（leg 境界の重複頂点は 1 つに）。
+
+    heading の中心差分を leg 境界で切らないため。累積距離は各 leg の
+    `offset_m + cumulative` で作る（candidate の distance_m と同じ基準）。
+    """
+    points: list[Point] = []
+    cumulative: list[float] = []
+    for plan in plans:
+        start = 0
+        # 境界の連続重複（同じ頂点が 2 個以上）も全部落とす。
+        while points and start < len(plan.points) and (
+            _hypot_deg(points[-1], plan.points[start]) < _DIST_EPS_M
+        ):
+            start += 1
+        for i in range(start, len(plan.points)):
+            points.append(plan.points[i])
+            cumulative.append(plan.offset_m + plan.cumulative[i])
+    return points, cumulative
+
+
+def _finalize(
+    candidates: list[_Candidate],
+    geo: GeoMath,
+    route_points: list[Point],
+    route_cumulative: list[float],
+) -> list[SamplePoint]:
     samples: list[SamplePoint] = []
-    n = len(candidates)
+    total = route_cumulative[-1] if route_cumulative else 0.0
     for i, cand in enumerate(candidates):
-        if n == 1:
-            heading = cand.heading_deg
-        elif i < n - 1:
-            heading = geo.bearing_deg(cand.point, candidates[i + 1].point)
-        else:
-            heading = geo.bearing_deg(candidates[i - 1].point, cand.point)
+        heading = _tangent_heading(cand, geo, route_points, route_cumulative, total)
         samples.append(
             SamplePoint(
                 index=i,
@@ -249,6 +340,31 @@ def _finalize(candidates: list[_Candidate], geo: GeoMath) -> list[SamplePoint]:
             )
         )
     return samples
+
+
+def _tangent_heading(
+    cand: _Candidate,
+    geo: GeoMath,
+    route_points: list[Point],
+    route_cumulative: list[float],
+    total: float,
+) -> float:
+    """前後 ±half_span の2点を結ぶ方位。決められなければ候補の局所方位に落とす。"""
+    if len(route_points) < 2 or total <= 0.0:
+        return cand.heading_deg
+    before_d = max(0.0, cand.distance_m - _HEADING_HALF_SPAN_M)
+    after_d = min(total, cand.distance_m + _HEADING_HALF_SPAN_M)
+    if after_d - before_d < _DIST_EPS_M:
+        return cand.heading_deg
+    try:
+        before = geo.point_at_distance(route_points, route_cumulative, before_d)[0]
+        after = geo.point_at_distance(route_points, route_cumulative, after_d)[0]
+        if _hypot_deg(before, after) < _DIST_EPS_M:
+            return cand.heading_deg
+        return geo.bearing_deg(before, after)
+    except ValueError:
+        # 退化した polyline（全点同一など）。0 に化かさず候補の方位を使う。
+        return cand.heading_deg
 
 
 # ------------------------------------------------------------------ 小さな数学

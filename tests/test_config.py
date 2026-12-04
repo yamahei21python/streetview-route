@@ -35,6 +35,7 @@ def _base_cfg() -> dict:
             "min_interval_m": 40,
             "max_images": 100,
             "hole_retry_rounds": 2,
+            "curvature_adapt": False,
         },
         "streetview": {
             "size": "640x640",
@@ -46,14 +47,21 @@ def _base_cfg() -> dict:
             "return_error_code": True,
         },
         "budget": {
-            "images_per_day": 120,
-            "images_per_month": 600,
+            "images_per_day": 1000,
+            "images_per_month": 1000,
             "state_path": "budget_state.json",
         },
         "pricing": {
+            "currency": "USD",
             "static_street_view_unit_usd": None,
             "compute_routes_unit_usd": None,
             "map_load_unit_usd": None,
+            "streetview_metadata_unit_usd": 0,
+            "free_month_caps": {
+                "static_street_view": 10000,
+                "compute_routes": 10000,
+                "map_load": 10000,
+            },
         },
     }
 
@@ -79,8 +87,9 @@ def test_real_config_density() -> None:
         interval_m=100.0,
         target_images=20,
         min_interval_m=40.0,
-        max_images=100,
+        max_images=1000,
         hole_retry_rounds=2,
+        curvature_adapt=True,
     )
 
 
@@ -95,22 +104,27 @@ def test_real_config_image_params() -> None:
     assert params.return_error_code is True
 
 
-def test_real_config_pricing_is_none() -> None:
+def test_real_config_pricing() -> None:
     pricing = pricing_from_config(load_config(REAL_CONFIG))
-    assert pricing == {
-        "static_street_view_unit_usd": None,
-        "compute_routes_unit_usd": None,
-        "map_load_unit_usd": None,
+    assert pricing["currency"] == "USD"
+    assert pricing["static_street_view_unit_usd"] == pytest.approx(0.007)
+    assert pricing["compute_routes_unit_usd"] == pytest.approx(0.005)
+    assert pricing["map_load_unit_usd"] == pytest.approx(0.007)
+    # 実測された 0 であって null ではない
+    assert pricing["streetview_metadata_unit_usd"] == 0.0
+    assert pricing["streetview_metadata_unit_usd"] is not None
+    assert pricing["free_month_caps"] == {
+        "static_street_view": 10000,
+        "compute_routes": 10000,
+        "map_load": 10000,
     }
-    for value in pricing.values():
-        assert value is None  # 0.0 に化けていない
 
 
 def test_real_config_budget() -> None:
     limits = budget_limits_from_config(load_config(REAL_CONFIG))
     assert limits == {
-        "images_per_day": 120,
-        "images_per_month": 600,
+        "images_per_day": 1000,
+        "images_per_month": 1000,
         "state_path": "budget_state.json",
     }
 
@@ -164,6 +178,42 @@ def test_missing_pricing_key_names_it(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as excinfo:
         pricing_from_config(load_config(path))
     assert "pricing.compute_routes_unit_usd" in str(excinfo.value)
+
+
+def test_missing_free_month_caps_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["pricing"]["free_month_caps"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.free_month_caps" in str(excinfo.value)
+
+
+def test_missing_free_cap_key_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["pricing"]["free_month_caps"]["compute_routes"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.free_month_caps.compute_routes" in str(excinfo.value)
+
+
+def test_missing_currency_names_it(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    del cfg["pricing"]["currency"]
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.currency" in str(excinfo.value)
+
+
+def test_free_cap_null_rejected(tmp_path: Path) -> None:
+    cfg = _base_cfg()
+    cfg["pricing"]["free_month_caps"]["map_load"] = None
+    path = _write(tmp_path, cfg)
+    with pytest.raises(ConfigError) as excinfo:
+        pricing_from_config(load_config(path))
+    assert "pricing.free_month_caps.map_load" in str(excinfo.value)
 
 
 def test_missing_budget_key_names_it(tmp_path: Path) -> None:
@@ -340,9 +390,16 @@ def test_pricing_partial_null_preserved(tmp_path: Path) -> None:
     path = _write(tmp_path, cfg)
     pricing = pricing_from_config(load_config(path))
     assert pricing == {
+        "currency": "USD",
         "static_street_view_unit_usd": 0.007,
         "compute_routes_unit_usd": None,
         "map_load_unit_usd": None,
+        "streetview_metadata_unit_usd": 0.0,
+        "free_month_caps": {
+            "static_street_view": 10000,
+            "compute_routes": 10000,
+            "map_load": 10000,
+        },
     }
 
 

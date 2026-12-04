@@ -10,10 +10,16 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
+
+try:  # ローカル CLI と UI の同時実行で台帳を壊さない（Windows では無効）
+    import fcntl
+except ImportError:  # pragma: no cover - macOS/Linux 前提
+    fcntl = None  # type: ignore[assignment]
 
 from svr.core.errors import BudgetExceeded, StorageError
 
@@ -61,9 +67,11 @@ class BudgetGuard:
             raise ValueError("kinds が空")
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
-        self._state = self._load()
-        with self._lock:
-            self._roll_locked()
+        self._state = _State()
+        # 生成時も排他で読み直す（日跨ぎの roll と save が他プロセスの加算を
+        # 上書きしないように）。
+        with self._exclusive():
+            pass
 
     # ---------------------------------------------------------------- 公開 API
 
@@ -72,8 +80,7 @@ class BudgetGuard:
         self._validate_kind(kind)
         if n < 1:
             raise ValueError("n は 1 以上")
-        with self._lock:
-            self._roll_locked()
+        with self._exclusive():
             st = self._state.kinds.setdefault(kind, _KindState())
             if st.day_used + n > self.daily_limit:
                 raise BudgetExceeded(
@@ -97,9 +104,40 @@ class BudgetGuard:
         self._validate_kind(kind)
         if n < 1:
             raise ValueError("n は 1 以上")
-        with self._lock:
-            self._roll_locked()
+        with self._exclusive():
             st = self._state.kinds.setdefault(kind, _KindState())
+            st.day_used += n
+            st.month_used += n
+            self._save_locked()
+
+    def record_with_limit(self, kind: str = "image", n: int = 1) -> None:
+        """上限を確かめながら加算する（check と record の間の競合を閉じる）。
+
+        取得前の `check_and_raise` は早く失敗するための予備判定。実際の加算は
+        ここで行い、他プロセス／他スレッドが先に使い切っていれば
+        `BudgetExceeded` を上げる。保存側は例外時に画像を消す。
+        """
+        self._validate_kind(kind)
+        if n < 1:
+            raise ValueError("n は 1 以上")
+        with self._exclusive():
+            st = self._state.kinds.setdefault(kind, _KindState())
+            if st.day_used + n > self.daily_limit:
+                raise BudgetExceeded(
+                    f"日次上限を超える: kind={kind} used={st.day_used} limit={self.daily_limit}",
+                    kind=kind,
+                    used=st.day_used,
+                    limit=self.daily_limit,
+                    window="day",
+                )
+            if st.month_used + n > self.monthly_limit:
+                raise BudgetExceeded(
+                    f"月次上限を超える: kind={kind} used={st.month_used} limit={self.monthly_limit}",
+                    kind=kind,
+                    used=st.month_used,
+                    limit=self.monthly_limit,
+                    window="month",
+                )
             st.day_used += n
             st.month_used += n
             self._save_locked()
@@ -107,8 +145,7 @@ class BudgetGuard:
     def used(self, kind: str = "image") -> tuple[int, int]:
         """(month_used, day_used)。"""
         self._validate_kind(kind)
-        with self._lock:
-            self._roll_locked()
+        with self._exclusive():
             st = self._state.kinds.get(kind, _KindState())
             return st.month_used, st.day_used
 
@@ -209,6 +246,31 @@ class BudgetGuard:
             self._save_locked()
 
     # ---------------------------------------------------------------- 内部
+
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """スレッド／プロセス排他で、ディスクから読み直してから排他区間に入る。
+
+        2 プロセス（CLI と UI）が同時に check しても、古いメモリ状態で通過しない。
+        """
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StorageError(f"予算状態のディレクトリを作れない: {exc}") from exc
+        lock_path = self.state_path.with_name(self.state_path.name + ".lock")
+        with self._lock:
+            handle = None
+            try:
+                if fcntl is not None:
+                    handle = lock_path.open("a+")
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                self._state = self._load()
+                self._roll_locked()
+                yield
+            finally:
+                if handle is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    handle.close()
 
     def _validate_kind(self, kind: str) -> None:
         if kind not in self.kinds:

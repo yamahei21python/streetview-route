@@ -64,6 +64,7 @@ def encode_polyline(points: list[tuple[float, float]]) -> str:
 
 
 def _routes_payload() -> dict:
+    """CONTRACT-R3 B2 の mask が要求する範囲の新 shape（step polyline は無い）。"""
     return {
         "routes": [
             {
@@ -74,6 +75,12 @@ def _routes_payload() -> dict:
                         "polyline": {
                             "encodedPolyline": encode_polyline([START, MID, END])
                         },
+                        "startLocation": {
+                            "latLng": {"latitude": START[0], "longitude": START[1]}
+                        },
+                        "endLocation": {
+                            "latLng": {"latitude": END[0], "longitude": END[1]}
+                        },
                         "steps": [
                             {
                                 "distanceMeters": 278,
@@ -83,9 +90,13 @@ def _routes_payload() -> dict:
                                         "longitude": START[1],
                                     }
                                 },
-                                "polyline": {
-                                    "encodedPolyline": encode_polyline([START, MID])
+                                "endLocation": {
+                                    "latLng": {
+                                        "latitude": MID[0],
+                                        "longitude": MID[1],
+                                    }
                                 },
+                                "navigationInstruction": {"maneuver": "DEPART"},
                             },
                             {
                                 "distanceMeters": 278,
@@ -95,9 +106,13 @@ def _routes_payload() -> dict:
                                         "longitude": MID[1],
                                     }
                                 },
-                                "polyline": {
-                                    "encodedPolyline": encode_polyline([MID, END])
+                                "endLocation": {
+                                    "latLng": {
+                                        "latitude": END[0],
+                                        "longitude": END[1],
+                                    }
                                 },
+                                "navigationInstruction": {"maneuver": "TURN_LEFT"},
                             },
                         ],
                     }
@@ -120,9 +135,12 @@ class Harness:
         daily_limit: int = 100,
         monthly_limit: int = 1000,
         hole_band: tuple[float, float] | None = None,
+        traffic_model: str = "TRAFFIC_FREE",
     ) -> None:
         self.calls = {"routes": 0, "metadata": 0}
         self.hole_band = hole_band
+        self.traffic_model = traffic_model
+        self.config = {"route": {"traffic_model": traffic_model}}
         client = httpx.Client(transport=httpx.MockTransport(self._handle))
         self.geo = GeoMathImpl()
         self.guard = BudgetGuard(
@@ -140,7 +158,7 @@ class Harness:
             geo=self.geo,
             guard=self.guard,
             store=self.store,
-            config=CONFIG,
+            config=self.config,
         )
 
     # -------------------------------------------------------- MockTransport
@@ -238,6 +256,43 @@ def test_second_plan_is_cache_hit_with_no_http(tmp_path) -> None:
     ]
 
 
+def test_traffic_model_does_not_split_plan_cache(tmp_path) -> None:
+    # A2/B3: TRAFFIC_FREE と BEST_GUESS は同じ polyline。key を分けると 2 回課金になる
+    free = Harness(tmp_path, traffic_model="TRAFFIC_FREE")
+    first = _plan(free)
+    assert free.calls["routes"] == 1
+    assert free.calls["metadata"] > 0
+
+    key_free = free.store.plan_cache_key(
+        ORIGIN, DEST, [], "WALK", "TRAFFIC_FREE", DENSITY, PARAMS
+    )
+    key_best = free.store.plan_cache_key(
+        ORIGIN, DEST, [], "WALK", "BEST_GUESS", DENSITY, PARAMS
+    )
+    assert key_free == key_best
+
+    best = Harness(tmp_path, traffic_model="BEST_GUESS")
+    second = _plan(best)
+
+    # 2 回目は plan cache hit: computeRoutes も metadata も HTTP 0 回
+    assert best.calls["routes"] == 0
+    assert best.calls["metadata"] == 0
+    assert second.estimated_images == first.estimated_images
+    assert [s.image_url for s in second.samples] == [
+        s.image_url for s in first.samples
+    ]
+
+
+def test_walk_plan_warns_traffic_model_is_ignored(tmp_path) -> None:
+    harness = Harness(tmp_path)
+    result = _plan(harness)
+
+    assert any(
+        "trafficModel は効かない" in warning and "polyline は変わらない" in warning
+        for warning in result.warnings
+    )
+
+
 def test_hole_keeps_reason_and_round_cap(tmp_path) -> None:
     harness = Harness(tmp_path, hole_band=(0.0018, 0.0028))
     result = _plan(harness)
@@ -261,30 +316,17 @@ def test_plan_does_not_consume_image_budget(tmp_path) -> None:
     assert harness.guard.used("image") == before  # dry-run は予算を減らさない
 
 
-def test_budget_exceeded_before_any_image_fetch(tmp_path) -> None:
+def test_budget_limit_caps_images_instead_of_failing(tmp_path) -> None:
     probe = Harness(tmp_path / "probe")
     estimate = _plan(probe).estimated_images
-    assert estimate > 0
+    assert estimate > 1
 
-    # 見積りぶんの予約が日次上限を超えるケース
-    limited = Harness(tmp_path / "limited", daily_limit=estimate - 1)
-    with pytest.raises(BudgetExceeded) as excinfo:
-        _plan(limited)
+    # F: 予算残を上限に組み込む。上限を超える枚数は計画しない（エラーにしない）。
+    limit = estimate - 1
+    limited = Harness(tmp_path / "limited", daily_limit=limit)
+    result = _plan(limited)
 
-    assert excinfo.value.kind == "image"
-    assert excinfo.value.window == "day"
-    assert excinfo.value.used == 0
-    assert excinfo.value.limit == estimate - 1
-    assert limited.guard.used("image") == (0, 0)
+    assert result.estimated_images <= limit
+    assert any("予算残により撮像上限" in warning for warning in result.warnings)
+    assert limited.guard.used("image") == (0, 0)  # dry-run は減らさない
 
-    # 失敗した plan は保存しない（次回やり直せる）
-    key = limited.store.plan_cache_key(
-        ORIGIN,
-        DEST,
-        [],
-        "WALK",
-        CONFIG["route"]["traffic_model"],
-        DENSITY,
-        PARAMS,
-    )
-    assert limited.store.load_plan(key) is None

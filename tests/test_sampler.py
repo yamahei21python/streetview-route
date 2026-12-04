@@ -166,22 +166,24 @@ def test_widens_interval_when_over_target():
     assert min(gaps(samples)) >= cfg.interval_m
 
 
-def test_tightens_interval_down_to_min_when_under_target():
+def test_target_images_wins_over_min_interval():
+    # 枚数指定を優先する。300m / 20 枚 = 15m まで詰める（min_interval=40 でも）。
     route = straight_route(0.002695)  # ~300 m
-    cfg = density(interval_m=100.0, target_images=20, min_interval_m=40.0, max_images=100)
+    cfg = density(interval_m=100.0, target_images=20, min_interval_m=40.0, max_images=1000)
     samples = build_samples(route, cfg, GEO)
 
-    assert len(samples) < cfg.target_images
+    assert len(samples) <= cfg.target_images
     assert all(s.kind == "interval" for s in samples)
     for gap in gaps(samples):
-        assert gap == pytest.approx(cfg.min_interval_m, abs=1e-6)
+        assert 14.0 <= gap <= 15.0
 
 
-def test_interval_never_below_min_interval():
-    route = straight_route(0.045)
-    cfg = density(interval_m=10.0, target_images=1000, min_interval_m=40.0, max_images=10000)
+def test_target_images_can_go_below_min_interval():
+    route = straight_route(0.009)  # ~1000 m
+    cfg = density(interval_m=100.0, target_images=200, min_interval_m=40.0, max_images=1000)
     samples = build_samples(route, cfg, GEO)
-    assert min(gaps(samples)) >= cfg.min_interval_m - 1e-6
+    assert len(samples) <= 200
+    assert min(gaps(samples)) < cfg.min_interval_m
 
 
 # ------------------------------------------------------------------ max_images
@@ -222,17 +224,22 @@ def test_sorted_by_along_distance_and_indexed():
         assert b.distance_m >= a.distance_m
 
 
-def test_heading_points_to_next_sample_and_last_uses_previous():
+def test_heading_uses_local_tangent_not_chord_to_next_sample():
+    # 次サンプルへの弦ではなく、前後 ±15m の局所方位（中心差分）。
     samples = build_samples(l_shape_route(), density(), GEO)
-    assert len(samples) >= 2
-    for i, s in enumerate(samples):
-        if i < len(samples) - 1:
-            nxt = samples[i + 1]
-            expected = GEO.bearing_deg((s.lat, s.lng), (nxt.lat, nxt.lng))
-        else:
-            prev = samples[i - 1]
-            expected = GEO.bearing_deg((prev.lat, prev.lng), (s.lat, s.lng))
-        assert s.heading_deg == pytest.approx(expected, abs=1e-6)
+    assert len(samples) >= 3
+
+    corner = (0.0, 0.005)
+    for s in samples:
+        if (s.lat, s.lng) == corner:
+            # 90° の曲がり: 入り（東 90°）と出（北 0°）の中間 = 45°。
+            assert s.heading_deg == pytest.approx(45.0, abs=1e-6)
+        elif s.lat == 0.0 and s.lng < corner[1]:
+            # leg1 は東向き。弦と違い、コーナー手前でも 90° のまま。
+            assert s.heading_deg == pytest.approx(90.0, abs=1e-6)
+        elif s.lng == corner[1] and s.lat > corner[0]:
+            # leg2 は北向き。
+            assert s.heading_deg == pytest.approx(0.0, abs=1e-6)
         assert 0.0 <= s.heading_deg < 360.0
 
 
@@ -250,5 +257,157 @@ def test_all_status_pending():
     assert all(s.status == "pending" for s in samples)
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+# ------------------------------------------------------------------ 急カーブ（ヘアピン）
+
+
+def hairpin_route(radius_m=20.0, straight_m=50.0, arc_step_deg=10.0):
+    """北進 → 半径 radius の半円（時計回り）→ 南進 の U 字。"""
+    pts_m = [(0.0, 0.0), (0.0, straight_m / 2), (0.0, straight_m)]
+    cx, cy = radius_m, straight_m
+    phi = 180.0
+    while phi > 1e-9:
+        phi -= arc_step_deg
+        pts_m.append(
+            (cx + radius_m * math.cos(math.radians(phi)),
+             cy + radius_m * math.sin(math.radians(phi)))
+        )
+    pts_m += [(cx + radius_m, straight_m / 2), (cx + radius_m, 0.0)]
+    points = [(y / M_PER_DEG, x / M_PER_DEG) for x, y in pts_m]
+    return make_route([make_leg(points, [points[0], points[-1]])])
+
+
+def hairpin_local_tangent(distance_m, radius_m=20.0, straight_m=50.0):
+    """経路の弧長位置における理論方位（北=0, 東=90, 南=180）。"""
+    arc_len = math.pi * radius_m
+    if distance_m <= straight_m:
+        return 0.0
+    if distance_m >= straight_m + arc_len:
+        return 180.0
+    return math.degrees((distance_m - straight_m) / radius_m)
+
+
+def test_heading_follows_tight_u_turn_local_tangent():
+    radius, straight = 20.0, 50.0
+    route = hairpin_route(radius, straight)
+    cfg = density(interval_m=10.0, target_images=1000, min_interval_m=10.0, max_images=1000)
+    samples = build_samples(route, cfg, GEO)
+
+    arc_len = math.pi * radius
+    arc_start, arc_end = straight, straight + arc_len
+    # ±15m の中心差分が両側とも弧内に収まる点だけを評価する。
+    inner = [s for s in samples if arc_start + 15.0 < s.distance_m < arc_end - 15.0]
+    assert len(inner) >= 3
+
+    for s in inner:
+        expected = hairpin_local_tangent(s.distance_m, radius, straight)
+        assert s.heading_deg == pytest.approx(expected, abs=2.0)
+
+    # 曲がり中央（理論 90°）付近のサンプル。局所接線に ±2° で一致。
+    mid = min(samples, key=lambda s: abs(s.distance_m - (arc_start + arc_len / 2.0)))
+    assert abs(mid.distance_m - (arc_start + arc_len / 2.0)) <= 10.0
+    assert mid.heading_deg == pytest.approx(
+        hairpin_local_tangent(mid.distance_m, radius, straight), abs=2.0
+    )
+
+    # 弧の中盤で前後方向に単調に回る（右旋回なので増加）。
+    headings = [s.heading_deg for s in inner]
+    assert all(b > a for a, b in zip(headings, headings[1:]))
+
+
+def test_old_chord_heading_differs_widely_on_hairpin():
+    # 旧方式 = 次サンプルへの弦。急カーブでは弦が大きくショートカットする。
+    route = hairpin_route(20.0, 50.0)
+    cfg = density(interval_m=40.0, target_images=4, min_interval_m=40.0, max_images=1000)
+    samples = build_samples(route, cfg, GEO)
+    assert len(samples) >= 3
+
+    max_diff = 0.0
+    for a, b in zip(samples, samples[1:]):
+        old = GEO.bearing_deg((a.lat, a.lng), (b.lat, b.lng))
+        diff = abs((old - a.heading_deg + 180.0) % 360.0 - 180.0)
+        max_diff = max(max_diff, diff)
+
+    assert max_diff > 30.0
+
+
+# ------------------------------------------------------------------ 退化・境界
+
+
+def test_short_straight_heading_clamps_at_ends():
+    # 全長 < 2×15m でも落ちない。両端は clamp され、同じ 90° になる。
+    route = straight_route(0.0001)  # 約 11 m
+    cfg = density(interval_m=5.0, target_images=10, min_interval_m=1.0)
+    samples = build_samples(route, cfg, GEO)
+
+    assert len(samples) >= 2
+    assert all(s.heading_deg == pytest.approx(90.0, abs=1e-6) for s in samples)
+
+
+def test_single_point_leg_is_rejected():
+    leg = make_leg([(0.0, 0.0)], [(0.0, 0.0)])
+
+    with pytest.raises(ValueError, match=">= 2"):
+        build_samples(make_route([leg]), density(), GEO)
+
+
+def test_zero_length_leg_is_rejected():
+    leg = make_leg([(0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0)])
+
+    with pytest.raises(ValueError, match="degenerate"):
+        build_samples(make_route([leg]), density(), GEO)
+
+
+def test_duplicate_boundary_vertices_keep_corner_heading():
+    # leg 境界に同じ頂点が 2 個ずつあっても、連結は 1 点に潰れて 45° のまま。
+    leg1 = make_leg([(0.0, 0.0), (0.0, 0.005), (0.0, 0.005)], [(0.0, 0.0), (0.0, 0.005)])
+    leg2 = make_leg([(0.0, 0.005), (0.0, 0.005), (0.005, 0.005)], [(0.0, 0.005), (0.005, 0.005)])
+
+    samples = build_samples(make_route([leg1, leg2]), density(), GEO)
+
+    corner = [s for s in samples if (s.lat, s.lng) == (0.0, 0.005)]
+    assert corner
+    assert all(s.heading_deg == pytest.approx(45.0, abs=1e-6) for s in corner)
+
+
+# ------------------------------------------------------------------ 間隔指定 / カーブ
+
+
+def test_interval_mode_ignores_target_images() -> None:
+    route = straight_route(0.009)  # 約 1000 m
+    samples = build_samples(
+        route,
+        density(interval_m=100.0, target_images=0, min_interval_m=40.0),
+        GEO,
+    )
+    gaps_m = [round(g, 1) for g in gaps(samples)]
+    assert gaps_m, "点が無い"
+    assert max(gaps_m) <= 100.5
+    assert min(gaps_m) >= 99.5
+
+
+def test_curvature_adapt_densifies_only_the_corner() -> None:
+    route = l_shape_route()  # 556 m 直進 + 556 m 直進（90°）
+    samples = build_samples(
+        route,
+        density(
+            interval_m=100.0,
+            target_images=0,
+            min_interval_m=10.0,
+            curvature_adapt=True,
+        ),
+        GEO,
+    )
+    corner_m = route.legs[0].distance_m
+    near_corner = [
+        b.distance_m - a.distance_m
+        for a, b in zip(samples, samples[1:])
+        if abs(((a.distance_m + b.distance_m) / 2.0) - corner_m) <= 40.0
+    ]
+    far_from_corner = [
+        b.distance_m - a.distance_m
+        for a, b in zip(samples, samples[1:])
+        if (a.distance_m + b.distance_m) / 2.0 < corner_m - 200.0
+    ]
+    assert near_corner, "コーナー付近に点が無い"
+    assert far_from_corner, "直線部に点が無い"
+    assert min(near_corner) < min(far_from_corner) - 20.0

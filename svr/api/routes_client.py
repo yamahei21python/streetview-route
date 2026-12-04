@@ -1,7 +1,8 @@
 """Google Routes API (v2:computeRoutes) クライアント。
 
-FieldMask と応答フィールド名は実測前の前提。**変えるのは FIELD_MASK と _parse の 1 箇所だけ**。
+FieldMask は CONTRACT-R3 B2 の 9 名（実 docs 確認済み）。**変えるのは FIELD_MASK と _parse の 1 箇所だけ**。
 応答のキーが無いときは黙って空にせず RouteError（欠落を「ルート 0 本」に化かさない）。
+例外は B2 が「欠落を許容」と決めた 5 フィールドだけ（None 扱い）。
 """
 from __future__ import annotations
 
@@ -30,17 +31,22 @@ MAX_INTERMEDIATES = 5
 TRAVEL_MODES: tuple[str, ...] = ("WALK", "DRIVE")
 TRAFFIC_MODELS: tuple[str, ...] = ("TRAFFIC_FREE", "BEST_GUESS")
 
-# 契約の 5 フィールド + step 境界点（maneuver）を取るための 2 フィールド。
-# TODO(M1): M1 の実応答で確定。mask の増減はここだけ直す。
-# navigationPoints が返らない実装でも startLocation / step polyline から境界点を作る。
+# 既定 OVERVIEW は少数点。40〜100 m 間隔で道路上の点を求める用途には粗いので常に明示する。
+# store.plan_cache_key の polyline_quality と同じ値（request に送る値が key に入る）。
+POLYLINE_QUALITY = "HIGH_QUALITY"
+
+# CONTRACT-R3 B2 の最終 mask（9 名）。live 1 回で 400 を出さないための確定値。
+# 各行は「何を確かめる字段か」。
 FIELD_MASK_FIELDS: tuple[str, ...] = (
-    "routes.legs.polyline.encodedPolyline",
-    "routes.legs.distanceMeters",
-    "routes.legs.steps.distanceMeters",
-    "routes.legs.steps.navigationPoints",
-    "routes.distanceMeters",
-    "routes.legs.steps.startLocation",
-    "routes.legs.steps.polyline.encodedPolyline",
+    "routes.distanceMeters",  # ルート全体の距離（見積サマリ）
+    "routes.legs.distanceMeters",  # leg 単位の距離（leg 分裂の検出）
+    "routes.legs.polyline.encodedPolyline",  # 道路中心に沿う点列（撮像点の母線）
+    "routes.legs.startLocation",  # leg 開始点（欠落は許容）
+    "routes.legs.endLocation",  # leg 終了点（欠落は許容）
+    "routes.legs.steps.distanceMeters",  # step 長（欠落は許容）
+    "routes.legs.steps.startLocation",  # step 境界＝maneuver 点（欠落は許容）
+    "routes.legs.steps.endLocation",  # step 終了点（欠落は許容）
+    "routes.legs.steps.navigationInstruction.maneuver",  # step が実在することの確認（無くても致命傷にしない）
 )
 FIELD_MASK = ",".join(FIELD_MASK_FIELDS)
 
@@ -218,7 +224,7 @@ class RoutesClientImpl:
         if place.has_coords:
             return {"location": {"latLng": {"latitude": place.lat, "longitude": place.lng}}}
         if place.address:
-            return {"location": {"address": place.address}}
+            return {"address": place.address}
         raise ValueError(f"place {place.label!r} に座標も address も無い")
 
     def _build_body(
@@ -233,12 +239,19 @@ class RoutesClientImpl:
             "origin": self._location(origin),
             "destination": self._location(destination),
             "travelMode": travel_mode,
+            # 未知フィールドは API が拒否する（proto3 JSON）。B1 の 6 キー以外は送らない。
+            # 既定 OVERVIEW は少数点なので、40〜100 m サンプリング用に HIGH_QUALITY を常時送る。
+            "polylineQuality": POLYLINE_QUALITY,
         }
         if intermediates:
-            body["intermediates"] = [self._location(p) for p in intermediates]
+            # via=true は pass-through。付けないと stopover で legs が N+1 本に分裂し、
+            # 穴検出・間隔制御の単位が崩れる。intermediates が無いときは絶対に付けない。
+            body["intermediates"] = [
+                {**self._location(p), "via": True} for p in intermediates
+            ]
         if travel_mode == "DRIVE":
-            # drivingOptions は DRIVE のみ有効。WALK では送らない。
-            body["drivingOptions"] = {"trafficModel": traffic_model}
+            # trafficModel はトップレベル。duration にだけ効き、WALK では API が受け付けない。
+            body["trafficModel"] = traffic_model
         return body
 
     # ------------------------------------------------------------ response
@@ -282,15 +295,20 @@ class RoutesClientImpl:
 
         steps = _field(leg, "steps", where)
         if not isinstance(steps, list) or not steps:
+            # B2: step が 1 つも無い leg は異常（歩行で 0 は無い）
             raise RouteError(f"{where}.steps が空", detail=_snippet(leg))
+        # B2: steps[].startLocation の欠落は許容。取れた境界点だけ maneuver にする。
         maneuver_points = tuple(
-            self._step_start(step, f"{where}.steps[{j}]") for j, step in enumerate(steps)
+            point
+            for j, step in enumerate(steps)
+            if (point := self._step_start(step, f"{where}.steps[{j}]")) is not None
         )
         return LegGeometry(points=points, distance_m=distance_m, maneuver_points=maneuver_points)
 
-    def _step_start(self, step: Any, where: str) -> Point:
+    def _step_start(self, step: Any, where: str) -> Point | None:
         if not isinstance(step, dict):
             raise RouteError(f"{where} が object でない", detail=_snippet(step))
+        # startLocation は既定値なら応答から省略されうる（A5）。無ければ None（例外にしない）。
         start = step.get("startLocation")
         if isinstance(start, dict):
             latlng = start.get("latLng")
@@ -299,6 +317,7 @@ class RoutesClientImpl:
                     _as_float(latlng["latitude"], f"{where}.startLocation.latLng.latitude"),
                     _as_float(latlng["longitude"], f"{where}.startLocation.latLng.longitude"),
                 )
+        # mask には入れていないが、実装が step polyline を返す場合は先頭点を使う
         polyline = step.get("polyline")
         if isinstance(polyline, dict):
             encoded = polyline.get("encodedPolyline")
@@ -306,5 +325,5 @@ class RoutesClientImpl:
                 decoded = self._geo.decode_polyline(encoded)
                 if decoded:
                     return (float(decoded[0][0]), float(decoded[0][1]))
-        # 境界点が取れないまま空で返すと maneuver 必須点が消えるので落とす
-        raise RouteError(f"{where} から step 境界点を決められない", detail=_snippet(step))
+        # 境界点が取れなくても leg 自体は使える（step の存在は確認済み）
+        return None

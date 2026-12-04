@@ -55,6 +55,8 @@ class DensityConfig:
     min_interval_m: float = 40.0
     max_images: int = 100
     hole_retry_rounds: int = 2
+    # カーブで間隔を詰める（直線は粗いまま）。False は従来の等間隔。
+    curvature_adapt: bool = False
 
 
 @dataclass(frozen=True)
