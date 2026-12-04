@@ -23,6 +23,8 @@ _MANEUVER_MATCH_DEG = 1e-4
 
 _DIST_EPS_M = 1e-9
 _BISECT_ITERS = 64
+# 頂点ちょうどのサンプルは「入り側」の区間方位を使う（出り側は壁を向きやすい）。
+_HEADING_BACKOFF_M = 0.5
 # 枚数指定を優先するときの探索下限（m）。min_interval_m では打ち切らない。
 _SEARCH_FLOOR_M = 0.5
 
@@ -353,7 +355,7 @@ def _tangent_heading(
     """
     if len(route_points) < 2 or total <= 0.0:
         return cand.heading_deg
-    distance = min(max(cand.distance_m, 0.0), total)
+    distance = min(max(cand.distance_m - _HEADING_BACKOFF_M, 0.0), total)
     try:
         _point, heading = geo.point_at_distance(
             route_points, route_cumulative, distance
