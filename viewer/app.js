@@ -580,7 +580,7 @@ async function acquireViaGithub() {
     return s.status === "ok";
   }).length;
   const body = planRequestBody();
-  body.shard_count = okCount > 20 ? 4 : 1;
+  body.shard_count = okCount > 8 ? 4 : 1;
 
   let start;
   try {

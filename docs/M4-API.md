@@ -80,7 +80,7 @@ shard job x N 担当点だけ probe → 画像GET 8並列 → /api/store で R2
 merge job     pano 重複を統合 → manifest/latest を R2 へ
 ```
 
-- 20 点以下は 1 shard、それ以上は 4 shard（サイトが自動）。
+- 8 点以下は 1 shard、それ以上は 4 shard（サイトが自動）。
 - shard は `seq % N`。probe の壁時間を 1/N に。
 - 画像GET と R2 保存は各 shard 内で **8 並列**。
 - public repo は Actions 分数無制限。private は shard 数だけ消費。
