@@ -80,3 +80,44 @@ confidence 中央値 0.43
 - その場合の最終手段は pano リンクグラフ（`getLinks()`）または手動上書き
 
 実行: `heading-methods` workflow（public repo は無料）。画像・Gemini は無料、computeRoutes のみ 1 ルート $0.005。
+
+## 9. 正式なリンクグラフ（Map Tiles API）
+
+ネット調査で判明: **Map Tiles API の Street View metadata が `links`（接続 pano と heading）を返す**。
+スクレイピング不要・公式 API。これが最良。
+
+### 取得
+1. `POST https://tile.googleapis.com/v1/createSession`（mapType=streetview）
+2. `GET https://tile.googleapis.com/v1/streetview/metadata?session=...&panoId=...`
+3. 応答:
+```json
+"links": [
+  {"panoId": "...", "heading": 87.19, "text": ""},
+  {"panoId": "...", "heading": 230.20, "text": ""}
+]
+```
+4. `forward`（ルート30m先方位）に最も近い link.heading を採用
+
+### 実測（問題だった seq10/11/12）
+| seq | forward | links | 採用 | 画像 |
+|---|---|---|---|---|
+| 10 | 103° | 74 / 303 | **74°** | 道路 |
+| 11 | 39° | 8 / 151 | **8°** | 道路 |
+| 12 | 153° | 87 / 230 | **87°** | 交差点・道路 |
+
+- 以前の 153°（壁）を 87°（道路）に修正
+- GHA 19枚 run `gh-20261204T230222Z` で全点リンク取得
+- GHA public 無料。Map Tiles API は 100,000 リクエスト/月無料
+
+### 設定
+- GCP `tile.googleapis.com` を有効化
+- `svr-route-server` key の API 制限に `tile.googleapis.com` を追加
+- GHA secret は既存 `SVR_SERVER_KEY` のみ
+
+### 優先順位（実装）
+1. **Map Tiles links**（公式・決定論的）
+2. Gemini Decisions（link が無い pano）
+3. 画像ヒューリスティック
+4. ルート区間方位
+
+これで seq12 の壁問題も解消。
