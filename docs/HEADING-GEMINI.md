@@ -63,3 +63,20 @@ confidence 中央値 0.43
 - `scripts/heading_bench.py`: 複数ルートの検証用
 - `pyproject.toml`: `free` extra に `pillow` / `numpy`（フォールバック用）
 - `docs/DENSITY.md`: 密度・heading の全体
+
+## 8. 方式比較（GitHub Actions・無料枠）
+
+4ルート × 5点で 4 方式を比較（`scripts/method_bench.py`）。
+
+| 方式 | 内容 | 結果 |
+|---|---|---|
+| R | ルート区間方位 | 交差点・曲がり角で壁を向く |
+| F | 30m 先への方位 | R より改善。ただし建物の裏を指すことがある |
+| S | 前後 pano 位置の差 | 多くの点で道路。pano が飛ぶ点で不安定 |
+| G | Gemini + F プロンプト | **最も安定**。銀座の R/F/S 壁ケースも道路に修正 |
+
+- G の confidence 中央値 0.98
+- 残る失敗: 大きな交差点の角（pano の道路とルート方位が一致しない）
+- その場合の最終手段は pano リンクグラフ（`getLinks()`）または手動上書き
+
+実行: `heading-methods` workflow（public repo は無料）。画像・Gemini は無料、computeRoutes のみ 1 ルート $0.005。
