@@ -201,7 +201,7 @@ def choose_heading(client: httpx.Client, sample: SamplePoint) -> tuple[int, floa
     if gemini is not None:
         yaw, confidence = gemini
         # 低確信なら区間方位（base）に戻す。ヒューリスティックは壁を拾うことがある。
-        return (yaw, confidence) if confidence >= 0.35 else (base, confidence)
+        return (yaw, confidence) if confidence >= 0.20 else (base, confidence)
     if np is None or Image is None:
         return base, 0.0
     best_yaw, best_score = base, float("inf")
