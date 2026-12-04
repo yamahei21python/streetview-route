@@ -15,6 +15,10 @@
 - `max_images` は 1000（config）。目標が 1000 を超える場合だけ切る。
 - どちらも `max_images` と予算残でハードキャップ。
 
+## B. 道路向き heading
+
+Gemini Decisions で候補 yaw から道路向きを選ぶ。詳細は `docs/HEADING-GEMINI.md`。
+
 ## C. カーブで密度を変える
 
 `density.curvature_adapt: true` のとき、局所の方位変化で次の間隔を縮める。

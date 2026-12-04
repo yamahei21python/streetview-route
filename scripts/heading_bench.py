@@ -45,26 +45,36 @@ def yaw_url(url: str, yaw: int, size: int = 256) -> str:
 
 
 def gemini_pick(client: httpx.Client, key: str, pano: str, base: int) -> tuple[int, float] | None:
-    candidates = list(dict.fromkeys([(base + delta) % 360 for delta in (0, -45, 45, -90, 90, -135, 135)]))
+    candidates = list(dict.fromkeys([base] + list(range(0, 360, 45))))
     inputs = [{"type": "text", "text": "Candidate street views. Choose the image facing straight down the road.\n"}]
+    loaded=[]
     for yaw in candidates:
         response = client.get(thumb_url(pano, yaw), headers={"User-Agent": UA}, timeout=30)
         if response.status_code != 200:
-            return None
+            continue
+        loaded.append(yaw)
         inputs.append({"type": "text", "text": f"Candidate yaw_{yaw}:\n"})
         inputs.append({"type": "image", "data": base64.b64encode(response.content).decode(), "mime_type": "image/jpeg", "resolution": "low"})
+    if len(loaded) < 2:
+        return None
     body = {
         "model": "gemini-decision-1",
         "input": inputs,
-        "questions": {"road": {"type": "choice", "instructions": "Which candidate is facing forward along the street with the roadway centered ahead? Do not choose a backward/side view.", "criteria": {f"yaw_{y}": "Faces straight down the roadway." for y in candidates}}},
+        "questions": {"road": {"type": "choice", "instructions": "Which candidate is facing forward along the street with the roadway centered ahead? Do not choose a backward/side view.", "criteria": {f"yaw_{y}": "Faces straight down the roadway." for y in loaded}}},
     }
     response = client.post("https://generativelanguage.googleapis.com/v1beta/decisions", headers={"x-goog-api-key": key, "content-type": "application/json"}, json=body, timeout=90)
     if response.status_code != 200:
         print("gemini", response.status_code, response.text[:120], file=sys.stderr)
         return None
     answer = response.json()["answers"]["road"]
-    choice = str(answer.get("choice") or "")
-    return (int(choice[4:]) % 360, float(answer.get("confidence") or 0)) if choice.startswith("yaw_") else None
+    probabilities = answer.get("probabilities") or {}
+    scored = [(yaw, float(probabilities.get(f"yaw_{yaw}", 0.0))) for yaw in loaded]
+    max_p = max((p for _y, p in scored), default=0.0)
+    if max_p <= 0:
+        return None
+    eligible = [(y, p) for y, p in scored if p >= max_p * 0.5]
+    yaw, conf = min(eligible, key=lambda item: abs((item[0] - base + 180) % 360 - 180))
+    return yaw, conf
 
 
 def main() -> int:
