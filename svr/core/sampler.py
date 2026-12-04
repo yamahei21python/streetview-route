@@ -32,10 +32,6 @@ _CURVE_MEDIUM_DEG = 20.0
 _CURVE_SHARP_DEG = 45.0
 _CURVE_MEDIUM_FACTOR = 0.5
 _CURVE_SHARP_FACTOR = 1.0 / 3.0
-# heading の中心差分の半幅（m）。前後 ±この距離の2点を結ぶ方位 = 局所の道路方向。
-# 次サンプルへの弦だとコーナーで道路をショートカットするため、局所接線で代用する。
-_HEADING_HALF_SPAN_M = 15.0
-
 
 @dataclass
 class _Candidate:
@@ -349,19 +345,20 @@ def _tangent_heading(
     route_cumulative: list[float],
     total: float,
 ) -> float:
-    """前後 ±half_span の2点を結ぶ方位。決められなければ候補の局所方位に落とす。"""
+    """その地点を含む polyline 区間の方位（局所接線）。
+
+    前後 ±15m の中心差分は、急カーブで入りと出りを平均して建物側を向く。
+    道路に沿わせるため、区間そのものの向きを使う。曲がり角では
+    入り側/出り側のどちらかを向く（壁を向かない）。
+    """
     if len(route_points) < 2 or total <= 0.0:
         return cand.heading_deg
-    before_d = max(0.0, cand.distance_m - _HEADING_HALF_SPAN_M)
-    after_d = min(total, cand.distance_m + _HEADING_HALF_SPAN_M)
-    if after_d - before_d < _DIST_EPS_M:
-        return cand.heading_deg
+    distance = min(max(cand.distance_m, 0.0), total)
     try:
-        before = geo.point_at_distance(route_points, route_cumulative, before_d)[0]
-        after = geo.point_at_distance(route_points, route_cumulative, after_d)[0]
-        if _hypot_deg(before, after) < _DIST_EPS_M:
-            return cand.heading_deg
-        return geo.bearing_deg(before, after)
+        _point, heading = geo.point_at_distance(
+            route_points, route_cumulative, distance
+        )
+        return heading
     except ValueError:
         # 退化した polyline（全点同一など）。0 に化かさず候補の方位を使う。
         return cand.heading_deg

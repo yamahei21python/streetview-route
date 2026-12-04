@@ -232,7 +232,7 @@ cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin 
 | 密度最適化（A/C/F） | 枚数/間隔の排他、実効間隔表示、カーブで 1/2〜1/3、目的関数で再試行採否、予算キャップ（`docs/DENSITY.md`） |
 | Vercel 本番 / index.html | 未着手（M4） |
 
-テスト: 364 件 passed（M1〜M4 + heading 中心差分 + viewer + R2 + Pages Functions 構文 + 目的関数）。
+テスト: 364 件 passed（M1〜M4 + heading 区間方位 + viewer + R2 + Pages Functions 構文 + 目的関数）。
 
 ### M1 を閉じるために必要なのは 3 つだけ
 1. `gcloud auth login` → `./scripts/gcp_setup.sh --auth`（**あなた操作**。請求先のカード登録が無いと途中で止まる）

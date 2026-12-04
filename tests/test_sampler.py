@@ -224,16 +224,16 @@ def test_sorted_by_along_distance_and_indexed():
         assert b.distance_m >= a.distance_m
 
 
-def test_heading_uses_local_tangent_not_chord_to_next_sample():
-    # 次サンプルへの弦ではなく、前後 ±15m の局所方位（中心差分）。
+def test_heading_uses_local_segment_not_corner_bisector():
+    # 前後 ±15m の平均だとコーナーで壁を向く。区間の向きを使う。
     samples = build_samples(l_shape_route(), density(), GEO)
     assert len(samples) >= 3
 
     corner = (0.0, 0.005)
     for s in samples:
         if (s.lat, s.lng) == corner:
-            # 90° の曲がり: 入り（東 90°）と出（北 0°）の中間 = 45°。
-            assert s.heading_deg == pytest.approx(45.0, abs=1e-6)
+            # コーナーは入り側（東 90°）を向く。45° の壁向きにしない。
+            assert s.heading_deg == pytest.approx(90.0, abs=1e-6)
         elif s.lat == 0.0 and s.lng < corner[1]:
             # leg1 は東向き。弦と違い、コーナー手前でも 90° のまま。
             assert s.heading_deg == pytest.approx(90.0, abs=1e-6)
@@ -300,18 +300,20 @@ def test_heading_follows_tight_u_turn_local_tangent():
 
     for s in inner:
         expected = hairpin_local_tangent(s.distance_m, radius, straight)
-        assert s.heading_deg == pytest.approx(expected, abs=2.0)
+        # polyline の区間方位は 10° 刻み。理論接線との差は最大 5° 程度。
+        assert s.heading_deg == pytest.approx(expected, abs=6.0)
 
     # 曲がり中央（理論 90°）付近のサンプル。局所接線に ±2° で一致。
     mid = min(samples, key=lambda s: abs(s.distance_m - (arc_start + arc_len / 2.0)))
     assert abs(mid.distance_m - (arc_start + arc_len / 2.0)) <= 10.0
     assert mid.heading_deg == pytest.approx(
-        hairpin_local_tangent(mid.distance_m, radius, straight), abs=2.0
+        hairpin_local_tangent(mid.distance_m, radius, straight), abs=6.0
     )
 
     # 弧の中盤で前後方向に単調に回る（右旋回なので増加）。
     headings = [s.heading_deg for s in inner]
-    assert all(b > a for a, b in zip(headings, headings[1:]))
+    assert all(b >= a for a, b in zip(headings, headings[1:]))
+    assert headings[-1] > headings[0]
 
 
 def test_old_chord_heading_differs_widely_on_hairpin():
@@ -358,7 +360,7 @@ def test_zero_length_leg_is_rejected():
 
 
 def test_duplicate_boundary_vertices_keep_corner_heading():
-    # leg 境界に同じ頂点が 2 個ずつあっても、連結は 1 点に潰れて 45° のまま。
+    # leg 境界に同じ頂点が 2 個ずつあっても、連結は 1 点に潰れて入り側 90° のまま。
     leg1 = make_leg([(0.0, 0.0), (0.0, 0.005), (0.0, 0.005)], [(0.0, 0.0), (0.0, 0.005)])
     leg2 = make_leg([(0.0, 0.005), (0.0, 0.005), (0.005, 0.005)], [(0.0, 0.005), (0.005, 0.005)])
 
@@ -366,7 +368,7 @@ def test_duplicate_boundary_vertices_keep_corner_heading():
 
     corner = [s for s in samples if (s.lat, s.lng) == (0.0, 0.005)]
     assert corner
-    assert all(s.heading_deg == pytest.approx(45.0, abs=1e-6) for s in corner)
+    assert all(s.heading_deg == pytest.approx(90.0, abs=1e-6) for s in corner)
 
 
 # ------------------------------------------------------------------ 間隔指定 / カーブ
