@@ -17,6 +17,8 @@ const state = {
   lastEstimate: null,
   run: null,
   acquired: [],
+  ghStartedAt: null,
+  ghEstimateSec: null,
 };
 
 const el = {
@@ -538,6 +540,19 @@ async function downloadZip() {
   el.acquireStatus.textContent = "ZIP ダウンロード完了（" + done + " 枚）";
 }
 
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const min = Math.floor(total / 60);
+  const sec = total % 60;
+  return min + ":" + String(sec).padStart(2, "0");
+}
+
+function estimateGitHubSeconds(okCount, shards) {
+  // 実測: probe 6.5s/点、セットアップ約60s、plan/merge 約30s、画像GET/保存 約15s
+  const perShard = Math.ceil(okCount / shards) * 6.5;
+  return 60 + 20 + perShard + 15 + 15;
+}
+
 function planRequestBody() {
   return {
     origin: parsePlace(el.origin.value),
@@ -589,6 +604,8 @@ async function acquireViaGithub() {
 
   state.run = start.run_id;
   state.acquired = [];
+  state.ghStartedAt = Date.now();
+  state.ghEstimateSec = estimateGitHubSeconds(okCount, body.shard_count || 1);
   el.acquireResults.innerHTML = "";
   el.downloadZip.hidden = true;
 
@@ -608,8 +625,25 @@ async function acquireViaGithub() {
       el.acquireStatus.textContent = "状態取得失敗: " + String(err.message || err);
       continue;
     }
+    if (status.created_at) {
+      const created = Date.parse(status.created_at);
+      if (Number.isFinite(created) && created < state.ghStartedAt) {
+        state.ghStartedAt = created;
+      }
+    }
+    const elapsed = Math.max(0, (Date.now() - state.ghStartedAt) / 1000);
+    const remaining = Math.max(0, state.ghEstimateSec - elapsed);
+    const timing =
+      status.status === "completed"
+        ? ""
+        : remaining > 0
+        ? " ・ 残り約 " + formatDuration(remaining)
+        : " ・ まもなく完了";
     el.acquireStatus.textContent =
-      "GitHub: " + status.status + (status.conclusion ? " / " + status.conclusion : "");
+      "GitHub: " +
+      status.status +
+      (status.conclusion ? " / " + status.conclusion : "") +
+      timing;
     if (status.status === "completed") {
       if (status.conclusion !== "success") {
         el.acquireStatus.textContent =
