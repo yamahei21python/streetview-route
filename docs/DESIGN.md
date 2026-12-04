@@ -227,6 +227,7 @@ cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin 
 | M4 計画 API | **デプロイ済** `https://svr-route-api.vercel.app`。Pages から `/api/plan` をプロキシ。token 必須、google_static のみ、computeRoutes 1 回 |
 | M4 計画 UI | 住所入力 + 地図クリック（開始/経由地/終点）。計画ルートと点を地図に描画 |
 | M4 Web 取得 | Pages Function → google_static → R2。サムネイル・個別 DL・ZIP。1 回 20 枚ずつ |
+| M4 GHA matrix | plan / shard x N / merge。probe を分割し、画像GETは shard 内 8 並列 |
 | M4 閲覧 UI 削除 | 既定のルート線・赤マーカー・画像スライドショーを削除（計画専用） |
 | 密度最適化（A/C/F） | 枚数/間隔の排他、実効間隔表示、カーブで 1/2〜1/3、目的関数で再試行採否、予算キャップ（`docs/DENSITY.md`） |
 | Vercel 本番 / index.html | 未着手（M4） |

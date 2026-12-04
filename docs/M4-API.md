@@ -68,7 +68,26 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 - 「計画（見積）」で `/api/plan` → 結果と計画ルートを地図に描画。
 - 地図は OSM。Google の Map Load 課金は無い。
 
-## 5. 画像取得（Web）
+## 5. 画像取得（Web / GitHub Actions matrix）
+
+公開サイトの「GitHub Actions で取得」は、plan → shard → merge の 3 段。
+
+```
+plan job      computeRoutes 1回 + サンプル生成（probe しない）
+  ↓ artfact samples.json
+shard job x N 担当点だけ probe → 画像GET 8並列 → /api/store で R2
+  ↓ fragments
+merge job     pano 重複を統合 → manifest/latest を R2 へ
+```
+
+- 20 点以下は 1 shard、それ以上は 4 shard（サイトが自動）。
+- shard は `seq % N`。probe の壁時間を 1/N に。
+- 画像GET と R2 保存は各 shard 内で **8 並列**。
+- public repo は Actions 分数無制限。private は shard 数だけ消費。
+- セットアップ（pip + Playwright）が shard ごとに約 1〜3 分かかる。
+- 50 点未満は 1 shard の方が速い。
+
+## 6. 画像取得（直接 / Google Static）
 
 計画後に「画像を取得」ボタンが出る（Pages のみ）。
 
@@ -82,7 +101,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 - 上限: 1 回 500 枚（UI）。それ以上は分割して実行。
 - 失敗は枚数だけ表示（現状、個別理由は UI に出さない）。
 
-## 6. API
+## 7. API
 
 `POST /api/plan`
 
@@ -106,7 +125,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 - 返り値: `{plan, estimate}`。`plan.route.legs` に形状、`estimate` に見積。
 - 画像 URL は含むが取得はしない。
 
-## 7. セキュリティ
+## 8. セキュリティ
 
 - Vercel API は `X-API-Token` が無いと 401。token は Pages の secret のみ。
 - ブラウザから Vercel を直接叩けない（token 不明）。
@@ -114,7 +133,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 - `SVR_SERVER_KEY` は Vercel の環境変数のみ。レスポンスの `image_url` からは
   `key` を除去済み（`app.py _redact_url`）。
 
-## 8. 課金・上限
+## 9. 課金・上限
 
 - 1 計画 = computeRoutes 1 回（$0.005）。metadata は無料。画像 0。
 - 同じ入力は Vercel の `/tmp` cache が効けば 0 円（インスタンス生存中だけ）。
@@ -124,7 +143,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
   - Maps JS: 100/day
 - 公開 Basic Auth を知っている人だけが計画できる。共有パスワードなので注意。
 
-## 9. 実測（2026-12-04）
+## 10. 実測（2026-12-04）
 
 - Vercel 直接:
   - token 無し `/api/map-config` → 401
@@ -140,7 +159,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
   - 短区間 148m / 4 枚で「画像を取得」→ 4 枚保存、サムネイル 4、ZIP ダウンロード成功
   - JS エラー 0
 
-## 10. 既知の制約
+## 11. 既知の制約
 
 - Vercel の `/tmp` はインスタンス毎。予算台帳・cache は永続しない。
 - 本番では `google_static` のみ。`google_web` はローカル専用。
