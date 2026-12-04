@@ -13,6 +13,14 @@ from pathlib import Path
 
 import httpx
 
+try:
+    import numpy as np
+    from PIL import Image
+    import io
+except ImportError:  # pragma: no cover - free extra 未導入のローカル用
+    np = None
+    Image = None
+
 from svr.core.types import (
     DensityConfig,
     ImageParams,
@@ -28,6 +36,8 @@ UA = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 WORKERS = 8
+# 道路らしさ: 下中央の低エッジ・低彩度 + 上中央の明るさ。
+SCORE_CROP = (0.25, 0.55, 0.75, 0.95)  # left, top, right, bottom
 
 
 def load_plan_cli():
@@ -55,6 +65,144 @@ def route_from_payload(payload: dict) -> RouteGeometry:
         total_distance_m=float(payload.get("total_distance_m") or 0.0),
         traffic_model=str(payload.get("traffic_model") or ""),
     )
+
+
+def yaw_url(url: str, yaw: int, size: int | None = None) -> str:
+    import re
+
+    yaw = int(round(yaw)) % 360
+    if size is not None:
+        url = re.sub(r"-w\d+-h\d+", f"-w{size}-h{size}", url, count=1)
+        url = re.sub(r"w=\d+", f"w={size}", url, count=1)
+        url = re.sub(r"h=\d+", f"h={size}", url, count=1)
+    if "-ya" in url:
+        return re.sub(r"-ya\d+", f"-ya{yaw}", url, count=1)
+    if "yaw=" in url:
+        return re.sub(r"yaw=\d+", f"yaw={yaw}", url, count=1)
+    return url
+
+
+def road_score(content: bytes) -> float | None:
+    """道路らしさ。低いほど道路（下中央が滑らか・低彩度、上中央が明るい）。"""
+    if np is None or Image is None:
+        return None
+    try:
+        image = Image.open(io.BytesIO(content)).convert("RGB").resize((256, 256))
+    except Exception:
+        return None
+    arr = np.asarray(image).astype(np.float32) / 255.0
+    h, w, _ = arr.shape
+    left, top, right, bottom = SCORE_CROP
+    crop = arr[int(h * top) : int(h * bottom), int(w * left) : int(w * right)]
+    gray = crop.mean(axis=2)
+    gx = np.abs(np.diff(gray, axis=1)).mean()
+    gy = np.abs(np.diff(gray, axis=0)).mean()
+    sat = (crop.max(axis=2) - crop.min(axis=2)).mean()
+    upper = arr[: int(h * 0.25), int(w * left) : int(w * right)].mean()
+    return float(-(gx + gy) * 100.0 - sat * 20.0 + upper * 5.0)
+
+
+def gemini_choice(
+    client: httpx.Client, sample: SamplePoint, candidates: list[int]
+) -> tuple[int, float] | None:
+    """Gemini Decisions API で「道路の先」を選ぶ。失敗時 None。"""
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key or not sample.image_url:
+        return None
+    inputs = [
+        {
+            "type": "text",
+            "text": (
+                "Candidate Street View images. Choose the image facing straight "
+                "down the road/street with the roadway centered ahead, not a wall, "
+                "building, hedge, or side object.\n"
+            ),
+        }
+    ]
+    for yaw in candidates:
+        try:
+            response = client.get(
+                yaw_url(sample.image_url, yaw, size=256),
+                headers={"User-Agent": UA},
+                timeout=30,
+            )
+            if response.status_code != 200:
+                return None
+            data = base64.b64encode(response.content).decode("ascii")
+        except Exception:
+            return None
+        inputs.append({"type": "text", "text": f"Candidate yaw_{yaw}:\n"})
+        inputs.append(
+            {
+                "type": "image",
+                "data": data,
+                "mime_type": "image/jpeg",
+                "resolution": "low",
+            }
+        )
+    criteria = {f"yaw_{yaw}": "Faces straight down the roadway." for yaw in candidates}
+    body = {
+        "model": "gemini-decision-1",
+        "input": inputs,
+        "questions": {
+            "road": {
+                "type": "choice",
+                "instructions": (
+                    "Which candidate image is facing straight down the street "
+                    "with the roadway centered ahead?"
+                ),
+                "criteria": criteria,
+            }
+        },
+    }
+    try:
+        response = httpx.post(
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+            headers={"x-goog-api-key": key, "content-type": "application/json"},
+            json=body,
+            timeout=90,
+        )
+        if response.status_code != 200:
+            print(f"gemini http {response.status_code}: {response.text[:160]}", flush=True)
+            return None
+        answer = response.json()["answers"]["road"]
+        choice = str(answer.get("choice") or "")
+        if not choice.startswith("yaw_"):
+            return None
+        return int(choice[4:]), float(answer.get("confidence") or 0.0)
+    except Exception as exc:  # noqa: BLE001
+        print(f"gemini error: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
+def choose_heading(client: httpx.Client, sample: SamplePoint) -> tuple[int, float]:
+    """道路向きを返す。Gemini 優先、失敗時は画像ヒューリスティック。"""
+    base = int(round(sample.heading_deg)) % 360
+    if not sample.image_url:
+        return base, 0.0
+    # 45° 刻み + 元 heading。道路は 90° 以上ずれることがあるため全球を探索。
+    candidates = list(dict.fromkeys([base] + list(range(0, 360, 45))))
+    gemini = gemini_choice(client, sample, candidates)
+    if gemini is not None:
+        return gemini
+    if np is None or Image is None:
+        return base, 0.0
+    best_yaw, best_score = base, float("inf")
+    for yaw in candidates:
+        try:
+            response = client.get(
+                yaw_url(sample.image_url, yaw, size=256),
+                headers={"User-Agent": UA},
+                timeout=30,
+            )
+            if response.status_code != 200:
+                continue
+            score = road_score(response.content[:400_000])
+        except Exception:
+            continue
+        if score is not None and score < best_score:
+            best_yaw, best_score = yaw, score
+    return best_yaw, best_score
 
 
 def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, item: dict) -> dict:
@@ -109,6 +257,18 @@ def main() -> int:
     print(f"shard={shard}/{shards} assigned={len(assigned)} ok={len(targets)}", flush=True)
 
     def fetch(item: SamplePoint) -> dict:
+        client = httpx.Client()
+        try:
+            chosen, score = choose_heading(client, item)
+            if chosen != int(round(item.heading_deg)) % 360:
+                print(
+                    f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen} score={score:.1f}",
+                    flush=True,
+                )
+                item.heading_deg = float(chosen)
+                item.image_url = yaw_url(item.image_url, chosen)
+        finally:
+            client.close()
         row = {
             "seq": item.index,
             "pano_id": item.pano_id,
@@ -136,9 +296,9 @@ def main() -> int:
             if not body:
                 row["error"] = "空 body"
                 return row
-            with httpx.Client() as client:
+            with httpx.Client() as store_client:
                 stored = store_image(
-                    client,
+                    store_client,
                     store_url,
                     store_token,
                     run_id,

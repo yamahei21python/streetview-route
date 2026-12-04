@@ -63,6 +63,7 @@ jobs:
     env:
       SVR_SERVER_KEY: ${{ secrets.SVR_SERVER_KEY }}
       SVR_BUDGET_STATE: ${{ github.workspace }}/.ci/budget_state.json
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       RUN_ID: ${{ inputs.run_id }}
       SHARD_INDEX: ${{ matrix.shard }}
       SHARD_COUNT: ${{ inputs.shard_count }}
