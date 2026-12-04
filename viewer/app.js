@@ -561,12 +561,18 @@ async function acquireViaGithub() {
   el.acquireGh.disabled = true;
   el.acquireStatus.textContent = "GitHub Actions を起動中…";
 
+  const okCount = (plan.samples || []).filter(function (s) {
+    return s.status === "ok";
+  }).length;
+  const body = planRequestBody();
+  body.shard_count = okCount > 20 ? 4 : 1;
+
   let start;
   try {
     const response = await fetch("/api/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(planRequestBody()),
+      body: JSON.stringify(body),
     });
     start = await response.json().catch(function () {
       return null;

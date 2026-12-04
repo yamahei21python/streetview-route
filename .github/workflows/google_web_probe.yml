@@ -13,21 +13,26 @@ on:
         description: "job JSON (origin/destination/waypoints/density)"
         required: true
         type: string
+      shards:
+        description: "JSON array of shard indexes (e.g. [0,1,2,3])"
+        required: true
+        type: string
+      shard_count:
+        description: "number of shards"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  probe:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       SVR_SERVER_KEY: ${{ secrets.SVR_SERVER_KEY }}
       SVR_BUDGET_STATE: ${{ github.workspace }}/.ci/budget_state.json
       JOB_JSON: ${{ inputs.job }}
-      RUN_ID: ${{ inputs.run_id }}
-      STORE_URL: ${{ secrets.STORE_URL }}
-      STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,14 +42,89 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[free]"
-          python -m playwright install --with-deps chromium
-      - name: Plan, fetch, store
-        run: python scripts/actions_job.py
-      - name: Upload result (backup artifact)
+      - name: Build samples (no probe)
+        run: python scripts/samples_job.py
+      - name: Upload samples
         uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: google-web-${{ inputs.run_id }}
-          path: out/ci
+          name: plan
+          path: out/ci/samples.json
           retention-days: 3
-          if-no-files-found: warn
+          if-no-files-found: error
+
+  shard:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    env:
+      SVR_SERVER_KEY: ${{ secrets.SVR_SERVER_KEY }}
+      SVR_BUDGET_STATE: ${{ github.workspace }}/.ci/budget_state.json
+      RUN_ID: ${{ inputs.run_id }}
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_COUNT: ${{ inputs.shard_count }}
+      STORE_URL: ${{ secrets.STORE_URL }}
+      STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache pip and Playwright
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[free]"
+          python -m playwright install --with-deps chromium
+      - name: Download samples
+        uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: out/ci
+      - name: Probe, fetch, store (shard ${{ matrix.shard }})
+        run: python scripts/shard_job.py
+      - name: Upload fragment
+        uses: actions/upload-artifact@v4
+        with:
+          name: fragment-${{ matrix.shard }}
+          path: out/ci/fragment-${{ matrix.shard }}.json
+          retention-days: 3
+          if-no-files-found: error
+
+  merge:
+    needs: shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      STORE_URL: ${{ secrets.STORE_URL }}
+      STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install httpx
+      - name: Download samples
+        uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: out/ci
+      - name: Download fragments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fragment-*
+          path: out/ci
+          merge-multiple: true
+      - name: Merge and publish
+        run: python scripts/merge_job.py

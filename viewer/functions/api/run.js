@@ -18,6 +18,10 @@ export async function onRequestPost(context) {
     return json({ detail: "JSON が不正" }, 400);
   }
 
+  const requested = Number(job && job.shard_count);
+  const shardCount = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 8) : 1;
+  const shards = Array.from({ length: shardCount }, (_, index) => index);
+
   const stamp = new Date()
     .toISOString()
     .replace(/[-:]/g, "")
@@ -37,7 +41,12 @@ export async function onRequestPost(context) {
       },
       body: JSON.stringify({
         ref: "main",
-        inputs: { run_id: runId, job: JSON.stringify(job) },
+        inputs: {
+          run_id: runId,
+          job: JSON.stringify(job),
+          shards: JSON.stringify(shards),
+          shard_count: String(shardCount),
+        },
       }),
     }
   );

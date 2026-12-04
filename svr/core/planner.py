@@ -322,6 +322,43 @@ class Planner:
             warnings=warnings,
         )
 
+    def prepare(
+        self,
+        origin: Place,
+        destination: Place,
+        intermediates: Sequence[Place],
+        travel_mode: str,
+        density: DensityConfig,
+        image_params: ImageParams,
+    ) -> tuple[RouteGeometry, list[SamplePoint]]:
+        """ルート取得 + サンプル生成だけ（probe しない）。shard の plan job 用。"""
+        traffic_model = self._section("route").get("traffic_model")
+        if not traffic_model:
+            raise ConfigError("config.route.traffic_model が無い")
+        route = self._routes.compute_route(
+            origin, destination, intermediates, travel_mode, traffic_model
+        )
+        self._route = route
+        self._hits = {}
+        samples = list(self._sample_builder(route, density, self._geo))
+        self._normalize(samples)
+        return route, samples
+
+    def probe_samples(
+        self,
+        samples: Sequence[SamplePoint],
+        image_params: ImageParams,
+        probe_cache: bool = False,
+    ) -> None:
+        """渡された点だけ probe する（shard 用）。"""
+        self._probe_new(samples, image_params, {}, probe_cache)
+
+    def attach_image_urls(self, samples: Sequence[SamplePoint]) -> None:
+        self._attach_image_urls(samples)
+
+    def mark_duplicates(self, samples: Sequence[SamplePoint]) -> int:
+        return self._mark_duplicates(samples)
+
     def _attach_image_urls(self, samples: Sequence[SamplePoint]) -> None:
         """ok 点に URL を載せる。**この地点で課金は発生しない**。
 
