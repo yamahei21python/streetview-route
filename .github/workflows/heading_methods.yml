@@ -22,6 +22,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[free]"
+          python -m playwright install --with-deps chromium
       - name: Run heading benchmark
         run: python scripts/method_bench.py
       - name: Upload contact sheets
