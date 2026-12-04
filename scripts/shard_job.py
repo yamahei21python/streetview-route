@@ -119,6 +119,7 @@ def gemini_choice(
             ),
         }
     ]
+    loaded: list[int] = []
     for yaw in candidates:
         try:
             response = client.get(
@@ -127,10 +128,11 @@ def gemini_choice(
                 timeout=30,
             )
             if response.status_code != 200:
-                return None
+                continue
             data = base64.b64encode(response.content).decode("ascii")
         except Exception:
-            return None
+            continue
+        loaded.append(yaw)
         inputs.append({"type": "text", "text": f"Candidate yaw_{yaw}:\n"})
         inputs.append(
             {
@@ -140,7 +142,9 @@ def gemini_choice(
                 "resolution": "low",
             }
         )
-    criteria = {f"yaw_{yaw}": "Faces straight down the roadway." for yaw in candidates}
+    if len(loaded) < 2:
+        return None
+    criteria = {f"yaw_{yaw}": "Faces straight down the roadway." for yaw in loaded}
     body = {
         "model": "gemini-decision-1",
         "input": inputs,
@@ -180,11 +184,13 @@ def choose_heading(client: httpx.Client, sample: SamplePoint) -> tuple[int, floa
     base = int(round(sample.heading_deg)) % 360
     if not sample.image_url:
         return base, 0.0
-    # 45° 刻み + 元 heading。道路は 90° 以上ずれることがあるため全球を探索。
-    candidates = list(dict.fromkeys([base] + list(range(0, 360, 45))))
-    gemini = gemini_choice(client, sample, candidates)
+    # 進行方向を優先。後方（±180）は候補に入れない。急カーブ用に ±135 まで。
+    candidates = [(base + delta) % 360 for delta in (0, -45, 45, -90, 90, -135, 135)]
+    gemini = gemini_choice(client, sample, list(dict.fromkeys(candidates)))
     if gemini is not None:
-        return gemini
+        yaw, confidence = gemini
+        # 低確信なら区間方位（base）に戻す。ヒューリスティックは壁を拾うことがある。
+        return (yaw, confidence) if confidence >= 0.35 else (base, confidence)
     if np is None or Image is None:
         return base, 0.0
     best_yaw, best_score = base, float("inf")
