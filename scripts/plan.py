@@ -470,6 +470,8 @@ def _run(
         min_interval_m=args.min_interval,
         max_images=args.max_images,
     )
+    if args.density_mode == "interval":
+        density = replace(density, target_images=0)
     image_params = image_params_from_config(cfg)
     pricing = pricing_from_config(cfg)
     limits = budget_limits_from_config(cfg)
@@ -553,6 +555,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--interval", type=float, default=None, metavar="M")
     parser.add_argument("--target", type=int, default=None, metavar="N")
+    parser.add_argument(
+        "--density-mode",
+        choices=("count", "interval"),
+        default="count",
+        help="count=枚数指定 / interval=間隔指定（target を無効化）",
+    )
     parser.add_argument("--min-interval", type=float, default=None, metavar="M")
     parser.add_argument("--max-images", type=int, default=None, metavar="N")
     parser.add_argument("--no-probe-cache", action="store_true")

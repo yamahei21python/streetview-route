@@ -37,6 +37,7 @@ const el = {
   densityMode: Array.from(document.querySelectorAll('input[name="density-mode"]')),
   acquireBox: document.getElementById("acquire-box"),
   acquire: document.getElementById("acquire"),
+  acquireGh: document.getElementById("acquire-gh"),
   acquireStatus: document.getElementById("acquire-status"),
   acquireResults: document.getElementById("acquire-results"),
   downloadZip: document.getElementById("download-zip"),
@@ -300,6 +301,7 @@ function renderPlanResult(plan, estimate) {
     "/枚）";
   el.acquireBox.hidden = !ACQUIRE_ENABLED || ok.length === 0;
   el.acquire.disabled = false;
+  el.acquireGh.disabled = false;
 }
 
 function drawPlan(plan) {
@@ -536,6 +538,114 @@ async function downloadZip() {
   el.acquireStatus.textContent = "ZIP ダウンロード完了（" + done + " 枚）";
 }
 
+function planRequestBody() {
+  return {
+    origin: parsePlace(el.origin.value),
+    destination: parsePlace(el.destination.value),
+    waypoints: waypointValues(),
+    mode: el.mode.value,
+    provider: "google_static",
+    density_mode: currentDensityMode(),
+    target_images: Number(el.targetImages.value) || 20,
+    interval_m: Number(el.intervalM.value) || 100,
+  };
+}
+
+async function acquireViaGithub() {
+  const plan = state.lastPlan;
+  if (!plan) return;
+  if (!window.confirm("GitHub Actions で google_web 取得を実行する（computeRoutes $0.005 / 画像は無料）。規約リスクあり。")) {
+    return;
+  }
+  el.acquire.disabled = true;
+  el.acquireGh.disabled = true;
+  el.acquireStatus.textContent = "GitHub Actions を起動中…";
+
+  let start;
+  try {
+    const response = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(planRequestBody()),
+    });
+    start = await response.json().catch(function () {
+      return null;
+    });
+    if (!response.ok) {
+      throw new Error((start && start.detail) || "HTTP " + response.status);
+    }
+  } catch (err) {
+    el.acquireStatus.textContent = "起動失敗: " + String(err.message || err);
+    el.acquire.disabled = false;
+    el.acquireGh.disabled = false;
+    return;
+  }
+
+  state.run = start.run_id;
+  state.acquired = [];
+  el.acquireResults.innerHTML = "";
+  el.downloadZip.hidden = true;
+
+  const deadline = Date.now() + 20 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise(function (resolve) {
+      setTimeout(resolve, 5000);
+    });
+    let status;
+    try {
+      const response = await fetch(
+        "/api/run-status?id=" + encodeURIComponent(state.run)
+      );
+      status = await response.json();
+      if (!response.ok) throw new Error(status.detail || "status HTTP " + response.status);
+    } catch (err) {
+      el.acquireStatus.textContent = "状態取得失敗: " + String(err.message || err);
+      continue;
+    }
+    el.acquireStatus.textContent =
+      "GitHub: " + status.status + (status.conclusion ? " / " + status.conclusion : "");
+    if (status.status === "completed") {
+      if (status.conclusion !== "success") {
+        el.acquireStatus.textContent =
+          "GitHub Actions 失敗（" + (status.html_url || "ログを確認") + "）";
+        el.acquire.disabled = false;
+        el.acquireGh.disabled = false;
+        return;
+      }
+      try {
+        const manifestResponse = await fetch(
+          "/r2/runs/" + encodeURIComponent(state.run) + "/manifest.json"
+        );
+        if (!manifestResponse.ok) throw new Error("manifest HTTP " + manifestResponse.status);
+        const manifest = await manifestResponse.json();
+        state.acquired = (manifest.items || [])
+          .filter(function (item) {
+            return item.status === "saved" && item.r2_key;
+          })
+          .map(function (item) {
+            return {
+              seq: item.seq,
+              bytes: item.bytes,
+              r2_key: item.r2_key,
+              r2_url: item.r2_url,
+            };
+          });
+        renderAcquired();
+        el.acquireStatus.textContent =
+          "GitHub 完了 " + state.acquired.length + " 枚（" + state.run + "）";
+      } catch (err) {
+        el.acquireStatus.textContent = "結果取得失敗: " + String(err.message || err);
+      }
+      el.acquire.disabled = false;
+      el.acquireGh.disabled = false;
+      return;
+    }
+  }
+  el.acquireStatus.textContent = "タイムアウト（" + state.run + "）";
+  el.acquire.disabled = false;
+  el.acquireGh.disabled = false;
+}
+
 async function submitPlan() {
   el.planError.hidden = true;
   el.planResult.hidden = true;
@@ -605,6 +715,7 @@ el.pickDestination.addEventListener("click", function () {
   armPick({ kind: "destination" }, el.pickDestination);
 });
 el.acquire.addEventListener("click", acquireImages);
+el.acquireGh.addEventListener("click", acquireViaGithub);
 el.downloadZip.addEventListener("click", downloadZip);
 el.pickWaypoint.addEventListener("click", function () {
   if (el.waypointRows.children.length >= 5) {

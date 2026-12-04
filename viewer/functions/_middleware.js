@@ -13,6 +13,15 @@ export async function onRequest(context) {
       ok = false;
     }
   }
+  const url = new URL(context.request.url);
+  const storeToken = context.env.STORE_TOKEN;
+  if (
+    url.pathname === "/api/store" &&
+    storeToken &&
+    context.request.headers.get("x-store-token") === storeToken
+  ) {
+    return context.next();
+  }
   if (!ok) {
     return new Response("Authentication required", {
       status: 401,

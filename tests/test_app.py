@@ -543,7 +543,7 @@ def test_pages_functions_are_syntactically_valid() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node が無い")
-    for name in ("_middleware.js", "r2/[[path]].js", "api/plan.js", "api/acquire.js", "api/publish.js"):
+    for name in ("_middleware.js", "r2/[[path]].js", "api/plan.js", "api/acquire.js", "api/publish.js", "api/store.js", "api/run.js", "api/run-status.js"):
         path = REPO_ROOT / "viewer" / "functions" / name
         with path.open(encoding="utf-8") as handle:
             result = subprocess.run(
