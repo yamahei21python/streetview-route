@@ -121,3 +121,16 @@ confidence 中央値 0.43
 4. ルート区間方位
 
 これで seq12 の壁問題も解消。
+
+## 10. Map Tiles API の料金（重要）
+
+公式 SKU 詳細:
+- **Session Token と Street View Metadata リクエストは課金されない**
+- 100,000/月の無料枠は **Street View Tiles / Thumbnails / PanoIDs** の課金イベント用
+- Metadata は日次 quota にも影響しない（レート上限 6,000/分のみ）
+
+したがって今回のリンク取得（createSession + metadata）は **実費 $0・月間上限なし**。
+100,000 の無料枠は消費していない。
+
+Maps Demo Key は Map Tiles API 非対応のため使えない。
+請求先アカウントと `tile.googleapis.com` の有効化だけ必要。
