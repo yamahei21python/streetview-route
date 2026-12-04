@@ -24,7 +24,7 @@ Cloudflare R2: svr-route（private。r2.dev は無効）
 - URL: https://svr-route-gallery.pages.dev/
 - Basic Auth:
   - ユーザー名: 任意（`svr` など）
-  - パスワード: `passpass`（Cloudflare の secret `VIEWER_PASSWORD`）
+  - パスワード: Cloudflare の secret `VIEWER_PASSWORD`（値はリポジトリに置かない）
 - 未認証は 401。`/r2/*` も 401。
 
 ## 3. 初回デプロイ（済）
@@ -32,7 +32,7 @@ Cloudflare R2: svr-route（private。r2.dev は無効）
 ```bash
 cd viewer
 wrangler pages project create svr-route-gallery --production-branch main
-printf 'passpass\n' | wrangler pages secret put VIEWER_PASSWORD --project-name svr-route-gallery
+printf 'NEW_PASSWORD\n' | wrangler pages secret put VIEWER_PASSWORD --project-name svr-route-gallery
 wrangler pages deploy . --project-name svr-route-gallery --branch main
 ```
 

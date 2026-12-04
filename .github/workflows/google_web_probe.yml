@@ -1,0 +1,57 @@
+name: google-web-probe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/google_web_probe.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SVR_SERVER_KEY: ${{ secrets.SVR_SERVER_KEY }}
+      SVR_BUDGET_STATE: ${{ github.workspace }}/.ci/budget_state.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[free]"
+          python -m playwright install --with-deps chromium
+      - name: Plan and fetch (google_web, keyless images)
+        run: |
+          mkdir -p out/ci
+          python scripts/plan.py \
+            --config config.yaml \
+            --origin 35.72766,139.76700 \
+            --destination 35.72850,139.76700 \
+            --provider google_web \
+            --target 5 --interval 100 \
+            --out out/ci/plan.json
+          python scripts/fetch.py --plan out/ci/plan.json --out out/ci
+          python - <<'PY'
+          import json, pathlib
+          run = pathlib.Path("out/ci")
+          manifest = json.loads((run / "manifest.json").read_text())
+          items = manifest.get("items", [])
+          ok = [i for i in items if i.get("status") in ("saved", "skipped")]
+          print(f"RESULT samples={len(items)} images={len(ok)} provider={manifest.get('provider')}")
+          for i in items[:5]:
+              print(f"  seq={i.get('seq')} status={i.get('status')} pano={i.get('pano_id')} bytes={i.get('bytes')}")
+          print("NO_PANO" if not ok else "HAS_IMAGES")
+          PY
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-web-probe
+          path: out/ci
+          retention-days: 3
+          if-no-files-found: warn
