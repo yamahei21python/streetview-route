@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - free extra 未導入のローカル用
     np = None
     Image = None
 
+from svr.core.geo import GeoMathImpl
 from svr.core.types import (
     DensityConfig,
     ImageParams,
@@ -67,6 +68,33 @@ def route_from_payload(payload: dict) -> RouteGeometry:
     )
 
 
+def route_forward_heading(route: RouteGeometry, sample: SamplePoint, ahead: float = 30.0) -> float:
+    """サンプル地点から 30m 先への方位（交差点でも進行方向を向く）。"""
+    geo = GeoMathImpl()
+    points: list[tuple[float, float]] = []
+    cumulative: list[float] = []
+    for leg in route.legs:
+        pts = [tuple(p) for p in leg.points]
+        cum = geo.cumulative_distances(pts)
+        offset = cumulative[-1] if cumulative else 0.0
+        if points and points[-1] == pts[0]:
+            pts = pts[1:]
+            cum = cum[1:]
+        points.extend(pts)
+        cumulative.extend([offset + d for d in cum])
+    if len(points) < 2:
+        return sample.heading_deg
+    distance = min(max(sample.distance_m, 0.0), cumulative[-1])
+    target = min(distance + ahead, cumulative[-1])
+    try:
+        next_point, _ = geo.point_at_distance(points, cumulative, target)
+        if next_point == (sample.lat, sample.lng):
+            return sample.heading_deg
+        return geo.bearing_deg((sample.lat, sample.lng), next_point)
+    except ValueError:
+        return sample.heading_deg
+
+
 def yaw_url(url: str, yaw: int, size: int | None = None) -> str:
     import re
 
@@ -103,7 +131,7 @@ def road_score(content: bytes) -> float | None:
 
 
 def gemini_choice(
-    client: httpx.Client, sample: SamplePoint, candidates: list[int], base: int
+    client: httpx.Client, sample: SamplePoint, candidates: list[int], forward: float
 ) -> tuple[int, float] | None:
     """Gemini Decisions API で「道路の先」を選ぶ。失敗時 None。"""
     key = os.environ.get("GEMINI_API_KEY")
@@ -113,9 +141,10 @@ def gemini_choice(
         {
             "type": "text",
             "text": (
-                "Candidate Street View images. Choose the image facing straight "
-                "down a road/street with the roadway centered ahead, not a wall, "
-                "building, hedge, or side object.\n"
+                "Candidate Street View images. The route proceeds toward bearing "
+                f"{forward:.0f} degrees (compass). Choose the image facing forward "
+                "along the route toward that direction, following the road ahead. "
+                "Avoid walls, buildings, hedges, and side streets.\n"
             ),
         }
     ]
@@ -177,12 +206,12 @@ def gemini_choice(
         max_p = max(p for _yaw, p in scored)
         if max_p <= 0.0:
             return None
-        # 道路候補のうち、進行方向（base）に最も近いものを選ぶ。
+        # 道路候補のうち、進行方向（forward）に最も近いものを選ぶ。
         # 壁を避けるため、最大確率の 50% 以上だけを候補に残す。
         eligible = [(yaw, p) for yaw, p in scored if p >= max_p * 0.5]
         best_yaw, best_conf = min(
             eligible,
-            key=lambda item: abs((item[0] - base + 180) % 360 - 180),
+            key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
         )
         return best_yaw, best_conf
     except Exception as exc:  # noqa: BLE001
@@ -190,21 +219,24 @@ def gemini_choice(
         return None
 
 
-def choose_heading(client: httpx.Client, sample: SamplePoint) -> tuple[int, float]:
+def choose_heading(
+    client: httpx.Client, sample: SamplePoint, forward: float | None = None
+) -> tuple[int, float]:
     """道路向きを返す。Gemini 優先、失敗時は画像ヒューリスティック。"""
     base = int(round(sample.heading_deg)) % 360
+    forward = int(round(forward if forward is not None else base)) % 360
     if not sample.image_url:
-        return base, 0.0
+        return forward, 0.0
     # 道路は 90° 以上ずれることがあるため、45° 刻みで全球を探索。
-    candidates = list(dict.fromkeys([base] + list(range(0, 360, 45))))
-    gemini = gemini_choice(client, sample, candidates, base)
+    candidates = list(dict.fromkeys([forward] + list(range(0, 360, 45))))
+    gemini = gemini_choice(client, sample, candidates, forward)
     if gemini is not None:
         yaw, confidence = gemini
-        # 低確信なら区間方位（base）に戻す。ヒューリスティックは壁を拾うことがある。
-        return (yaw, confidence) if confidence >= 0.20 else (base, confidence)
+        # 低確信なら進行方向（forward）に戻す。ヒューリスティックは壁を拾うことがある。
+        return (yaw, confidence) if confidence >= 0.20 else (forward, confidence)
     if np is None or Image is None:
         return base, 0.0
-    best_yaw, best_score = base, float("inf")
+    best_yaw, best_score = forward, float("inf")
     for yaw in candidates:
         try:
             response = client.get(
@@ -276,10 +308,12 @@ def main() -> int:
     def fetch(item: SamplePoint) -> dict:
         client = httpx.Client()
         try:
-            chosen, score = choose_heading(client, item)
+            forward = route_forward_heading(route, item)
+            chosen, score = choose_heading(client, item, forward)
             if chosen != int(round(item.heading_deg)) % 360:
                 print(
-                    f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen} score={score:.1f}",
+                    f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen}"
+                    f" forward={forward:.0f} score={score:.1f}",
                     flush=True,
                 )
                 item.heading_deg = float(chosen)
