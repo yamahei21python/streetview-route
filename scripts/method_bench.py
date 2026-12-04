@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 from PIL import Image, ImageDraw
+from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -28,7 +29,7 @@ ROUTES = [
     ("ginza", 35.67170, 139.76500, 35.67600, 139.77000, []),
     ("tama", 35.64100, 139.69900, 35.63700, 139.70400, []),
 ]
-METHODS = ("R", "F", "S", "G")
+METHODS = ("R", "F", "S", "G", "L")
 
 
 def load_plan_cli():
@@ -94,6 +95,65 @@ def seq_heading(client, key, points, cumulative, sample, forward):
     return best if best is not None else forward
 
 
+def link_heading(browser, lat, lng, forward):
+    """photometa の pano リンクから、forward に最も近い接続方位を返す。"""
+    page = browser.new_page()
+    bodies = []
+    page.on("response", lambda r: bodies.append(r.text()) if "/photometa/si/" in r.url else None)
+    try:
+        page.goto(
+            f"https://maps.google.com/maps?layer=c&cbll={lat:.7f},{lng:.7f}&cbp=12,0,0,0",
+            wait_until="domcontentloaded",
+            timeout=60000,
+        )
+        page.wait_for_timeout(5000)
+    except Exception:
+        page.close()
+        return forward
+    page.close()
+    if not bodies:
+        return forward
+    try:
+        raw = bodies[-1]
+        data = json.loads(raw.split("\n", 1)[1] if raw.startswith(")]}'") else raw)
+    except Exception:
+        return forward
+    links = []
+
+    def walk(value):
+        if isinstance(value, list):
+            if (
+                len(value) >= 3
+                and isinstance(value[0], list)
+                and len(value[0]) >= 2
+                and value[0][0] == 2
+                and isinstance(value[0][1], str)
+            ):
+                for item in value[2]:
+                    if (
+                        isinstance(item, list)
+                        and len(item) >= 4
+                        and item[:2] == [None, None]
+                        and isinstance(item[2], (int, float))
+                    ):
+                        links.append((float(item[2]), float(item[3])))
+                        break
+            for item in value:
+                walk(item)
+
+    walk(data)
+    best = None
+    for plat, plng in links:
+        dist = math.hypot((plat - lat) * 111320, (plng - lng) * 111320 * math.cos(math.radians(lat)))
+        if not (2.0 <= dist <= 40.0):
+            continue
+        b = bearing((lat, lng), (plat, plng))
+        delta = abs((b - forward + 180) % 360 - 180)
+        if best is None or delta < best[0]:
+            best = (delta, b)
+    return best[1] if best else forward
+
+
 def thumb(pano, yaw):
     return (
         f"https://streetviewpixels-pa.clients6.google.com/v1/thumbnail"
@@ -110,7 +170,8 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     summary = []
 
-    with httpx.Client() as client:
+    with httpx.Client() as client, sync_playwright() as pw:
+        browser = pw.chromium.launch()
         for name, olat, olng, dlat, dlng, ways in ROUTES:
             planner, _guard, source = plan_cli._wire(cfg, out_dir=OUT / name, provider="google_web")
             try:
@@ -140,16 +201,18 @@ def main() -> int:
                 seq = seq_heading(client, key, points, cumulative, sample, forward)
                 # Gemini は forward を使って選択
                 chosen, conf = choose_heading(client, sample, forward)
+                link = link_heading(browser, sample.lat, sample.lng, forward)
                 headings = {
                     "R": sample.heading_deg,
                     "F": forward,
                     "S": seq,
                     "G": chosen,
+                    "L": link,
                 }
                 rows.append((sample, headings, conf, pano))
             if not rows:
                 continue
-            sheet = Image.new("RGB", (5 * 320, 4 * 320), "black")
+            sheet = Image.new("RGB", (5 * 320, len(METHODS) * 320), "black")
             draw = ImageDraw.Draw(sheet)
             for col, (sample, headings, conf, pano) in enumerate(rows):
                 for row, method in enumerate(METHODS):
@@ -172,9 +235,11 @@ def main() -> int:
                     "F": round(headings["F"], 1),
                     "S": round(headings["S"], 1),
                     "G": round(headings["G"], 1),
+                    "L": round(headings["L"], 1),
                     "gemini_conf": round(conf, 2),
                 })
                 print(name, sample.index, {k: round(v, 1) for k, v in headings.items()}, "conf", round(conf, 2), flush=True)
+        browser.close()
     (OUT / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
