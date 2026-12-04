@@ -83,16 +83,15 @@ def create_tile_session(client: httpx.Client, key: str) -> str | None:
     return None
 
 
-def link_heading(
+def link_headings(
     client: httpx.Client,
     session: str | None,
     key: str,
     pano: str,
-    forward: float,
-) -> tuple[int, float] | None:
-    """Map Tiles API の links（道路接続）から forward に最も近い方位を選ぶ。"""
+) -> list[tuple[int, str]]:
+    """Map Tiles API の links（道路接続）を heading 付きで返す。"""
     if not session:
-        return None
+        return []
     try:
         response = client.get(
             "https://tile.googleapis.com/v1/streetview/metadata",
@@ -100,17 +99,91 @@ def link_heading(
             timeout=30,
         )
         if response.status_code != 200:
-            return None
+            return []
         links = response.json().get("links") or []
     except Exception:
+        return []
+    out: list[tuple[int, str]] = []
+    for link in links:
+        try:
+            yaw = int(round(float(link["heading"]))) % 360
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((yaw, str(link.get("panoId") or "")))
+    return list(dict.fromkeys(out))
+
+
+def gemini_road_probability(client: httpx.Client, image_url: str) -> float | None:
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
         return None
-    if not links:
+    try:
+        response = client.get(image_url, headers={"User-Agent": UA}, timeout=30)
+        if response.status_code != 200:
+            return None
+        data = base64.b64encode(response.content).decode("ascii")
+    except Exception:
         return None
-    best = min(
-        links,
-        key=lambda link: abs((float(link.get("heading", 0)) - forward + 180) % 360 - 180),
+    body = {
+        "model": "gemini-decision-1",
+        "input": [
+            {"type": "text", "text": "Street View candidate."},
+            {
+                "type": "image",
+                "data": data,
+                "mime_type": "image/jpeg",
+                "resolution": "low",
+            },
+        ],
+        "questions": {
+            "road": {
+                "type": "noul",
+                "instructions": (
+                    "Does this image face straight down a road, with the roadway "
+                    "centered ahead? False for walls, buildings, hedges, or side views."
+                ),
+            }
+        },
+    }
+    try:
+        response = httpx.post(
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+            headers={"x-goog-api-key": key, "content-type": "application/json"},
+            json=body,
+            timeout=60,
+        )
+        if response.status_code != 200:
+            return None
+        return float(response.json()["answers"]["road"]["noul"])
+    except Exception:
+        return None
+
+
+def choose_link_heading(
+    client: httpx.Client,
+    sample: SamplePoint,
+    links: list[tuple[int, str]],
+    forward: float,
+) -> tuple[int, float]:
+    """リンク候補の画像を Gemini noul で採点し、道路らしい向きを選ぶ。"""
+    scored: list[tuple[int, float]] = []
+    for yaw, _pano in links:
+        probability = gemini_road_probability(client, yaw_url(sample.image_url or "", yaw, size=256))
+        if probability is not None:
+            scored.append((yaw, probability))
+    if not scored:
+        return min(
+            links,
+            key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
+        )[0], 1.0
+    max_p = max(p for _yaw, p in scored)
+    eligible = [(yaw, p) for yaw, p in scored if p >= max_p - 1e-6]
+    # 最高確率が同点なら forward に近い方。
+    best_yaw, best_p = min(
+        eligible,
+        key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
     )
-    return int(round(float(best["heading"]))) % 360, 1.0
+    return best_yaw, best_p
 
 
 def route_forward_heading(route: RouteGeometry, sample: SamplePoint, ahead: float = 30.0) -> float:
@@ -355,9 +428,14 @@ def main() -> int:
         client = httpx.Client()
         try:
             forward = route_forward_heading(route, item)
-            linked = link_heading(client, tile_session, os.environ["SVR_SERVER_KEY"], item.pano_id or "", forward)
-            if linked is not None:
-                chosen, score = linked
+            links = link_headings(
+                client,
+                tile_session,
+                os.environ["SVR_SERVER_KEY"],
+                item.pano_id or "",
+            )
+            if links:
+                chosen, score = choose_link_heading(client, item, links, forward)
             else:
                 chosen, score = choose_heading(client, item, forward)
             if chosen != int(round(item.heading_deg)) % 360:
