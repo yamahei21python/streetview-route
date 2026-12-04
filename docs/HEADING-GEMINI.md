@@ -9,7 +9,7 @@ Google Street View の撮像画像が壁・生垣を向く問題を、
 - 候補: 基本 heading + 45° 刻み 8 方向
 - Gemini に 9 枚（256px, low resolution）を渡し、`choice` で道路向きを選ぶ
 - 確率が最大の 50% 以上の候補から、**基本 heading に最も近い yaw** を採用
-- confidence < 0.35 は基本 heading にフォールバック
+- confidence < 0.20 は基本 heading にフォールバック
 - Gemini 失敗時は画像ヒューリスティック → 基本 heading
 
 ## 2. なぜこの選び方か
