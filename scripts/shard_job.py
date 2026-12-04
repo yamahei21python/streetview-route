@@ -103,7 +103,7 @@ def road_score(content: bytes) -> float | None:
 
 
 def gemini_choice(
-    client: httpx.Client, sample: SamplePoint, candidates: list[int]
+    client: httpx.Client, sample: SamplePoint, candidates: list[int], base: int
 ) -> tuple[int, float] | None:
     """Gemini Decisions API で「道路の先」を選ぶ。失敗時 None。"""
     key = os.environ.get("GEMINI_API_KEY")
@@ -114,7 +114,7 @@ def gemini_choice(
             "type": "text",
             "text": (
                 "Candidate Street View images. Choose the image facing straight "
-                "down the road/street with the roadway centered ahead, not a wall, "
+                "down a road/street with the roadway centered ahead, not a wall, "
                 "building, hedge, or side object.\n"
             ),
         }
@@ -170,10 +170,21 @@ def gemini_choice(
             print(f"gemini http {response.status_code}: {response.text[:160]}", flush=True)
             return None
         answer = response.json()["answers"]["road"]
-        choice = str(answer.get("choice") or "")
-        if not choice.startswith("yaw_"):
+        probabilities = answer.get("probabilities") or {}
+        scored = [(yaw, float(probabilities.get(f"yaw_{yaw}", 0.0))) for yaw in loaded]
+        if not scored:
             return None
-        return int(choice[4:]), float(answer.get("confidence") or 0.0)
+        max_p = max(p for _yaw, p in scored)
+        if max_p <= 0.0:
+            return None
+        # 道路候補のうち、進行方向（base）に最も近いものを選ぶ。
+        # 壁を避けるため、最大確率の 50% 以上だけを候補に残す。
+        eligible = [(yaw, p) for yaw, p in scored if p >= max_p * 0.5]
+        best_yaw, best_conf = min(
+            eligible,
+            key=lambda item: abs((item[0] - base + 180) % 360 - 180),
+        )
+        return best_yaw, best_conf
     except Exception as exc:  # noqa: BLE001
         print(f"gemini error: {type(exc).__name__}: {exc}", flush=True)
         return None
@@ -184,9 +195,9 @@ def choose_heading(client: httpx.Client, sample: SamplePoint) -> tuple[int, floa
     base = int(round(sample.heading_deg)) % 360
     if not sample.image_url:
         return base, 0.0
-    # 進行方向を優先。後方（±180）は候補に入れない。急カーブ用に ±135 まで。
-    candidates = [(base + delta) % 360 for delta in (0, -45, 45, -90, 90, -135, 135)]
-    gemini = gemini_choice(client, sample, list(dict.fromkeys(candidates)))
+    # 道路は 90° 以上ずれることがあるため、45° 刻みで全球を探索。
+    candidates = list(dict.fromkeys([base] + list(range(0, 360, 45))))
+    gemini = gemini_choice(client, sample, candidates, base)
     if gemini is not None:
         yaw, confidence = gemini
         # 低確信なら区間方位（base）に戻す。ヒューリスティックは壁を拾うことがある。
