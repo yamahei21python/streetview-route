@@ -441,7 +441,7 @@ def main() -> int:
             if chosen != int(round(item.heading_deg)) % 360:
                 print(
                     f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen}"
-                    f" forward={forward:.0f} source={'link' if linked is not None else 'gemini'}"
+                    f" forward={forward:.0f} source={'link' if links else 'gemini'}"
                     f" score={score:.1f}",
                     flush=True,
                 )
