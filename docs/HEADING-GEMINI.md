@@ -134,3 +134,17 @@ confidence 中央値 0.43
 
 Maps Demo Key は Map Tiles API 非対応のため使えない。
 請求先アカウントと `tile.googleapis.com` の有効化だけ必要。
+
+## 11. リンク候補の画像採点（2026-12-05）
+
+リンクを「forward に最も近い」だけで選ぶと、T字路で逆側のリンクを選ぶことがあった。
+
+- 例: seq4 forward113° → link73°（壁）。実際の道路は link220°。
+- 例: seq16 forward234° → link258°（壁）。実際の道路は link41°。
+
+修正:
+1. Map Tiles links を全候補にする（通常2本）
+2. 各リンクの画像を Gemini `noul`（道路か？）で採点
+3. 最高確率を採用（同点は forward に近い方）
+
+実測: seq4 220°、seq16 41° に修正。GHA run `gh-20261204T233117Z` 成功。
