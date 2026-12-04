@@ -68,6 +68,51 @@ def route_from_payload(payload: dict) -> RouteGeometry:
     )
 
 
+def create_tile_session(client: httpx.Client, key: str) -> str | None:
+    try:
+        response = client.post(
+            "https://tile.googleapis.com/v1/createSession",
+            params={"key": key},
+            json={"mapType": "streetview", "language": "ja", "region": "JP"},
+            timeout=30,
+        )
+        if response.status_code == 200:
+            return response.json().get("session")
+    except Exception:
+        return None
+    return None
+
+
+def link_heading(
+    client: httpx.Client,
+    session: str | None,
+    key: str,
+    pano: str,
+    forward: float,
+) -> tuple[int, float] | None:
+    """Map Tiles API の links（道路接続）から forward に最も近い方位を選ぶ。"""
+    if not session:
+        return None
+    try:
+        response = client.get(
+            "https://tile.googleapis.com/v1/streetview/metadata",
+            params={"session": session, "key": key, "panoId": pano},
+            timeout=30,
+        )
+        if response.status_code != 200:
+            return None
+        links = response.json().get("links") or []
+    except Exception:
+        return None
+    if not links:
+        return None
+    best = min(
+        links,
+        key=lambda link: abs((float(link.get("heading", 0)) - forward + 180) % 360 - 180),
+    )
+    return int(round(float(best["heading"]))) % 360, 1.0
+
+
 def route_forward_heading(route: RouteGeometry, sample: SamplePoint, ahead: float = 30.0) -> float:
     """サンプル地点から 30m 先への方位（交差点でも進行方向を向く）。"""
     geo = GeoMathImpl()
@@ -302,6 +347,7 @@ def main() -> int:
         if callable(closer):
             closer()
 
+    tile_session = create_tile_session(httpx.Client(), os.environ["SVR_SERVER_KEY"])
     targets = [s for s in assigned if s.status == "ok" and s.image_url]
     print(f"shard={shard}/{shards} assigned={len(assigned)} ok={len(targets)}", flush=True)
 
@@ -309,11 +355,16 @@ def main() -> int:
         client = httpx.Client()
         try:
             forward = route_forward_heading(route, item)
-            chosen, score = choose_heading(client, item, forward)
+            linked = link_heading(client, tile_session, os.environ["SVR_SERVER_KEY"], item.pano_id or "", forward)
+            if linked is not None:
+                chosen, score = linked
+            else:
+                chosen, score = choose_heading(client, item, forward)
             if chosen != int(round(item.heading_deg)) % 360:
                 print(
                     f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen}"
-                    f" forward={forward:.0f} score={score:.1f}",
+                    f" forward={forward:.0f} source={'link' if linked is not None else 'gemini'}"
+                    f" score={score:.1f}",
                     flush=True,
                 )
                 item.heading_deg = float(chosen)
