@@ -28,6 +28,14 @@ const state = {
   ghEstimateSec: null,
 };
 
+import { estimateGitHubSeconds, formatDuration, num } from "./lib/format.js";
+import {
+  WIDTH_CAUTION_M,
+  auditMapFrom,
+  summaryText,
+  widthSummary,
+} from "./lib/audit.js";
+
 const el = {
   origin: document.getElementById("origin"),
   destination: document.getElementById("destination"),
@@ -54,12 +62,6 @@ const el = {
   acquireWidthSummary: document.getElementById("acquire-width-summary"),
   downloadZip: document.getElementById("download-zip"),
 };
-
-function num(value, unit) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "-";
-  return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + (unit || "");
-}
 
 function parsePlace(value) {
   const raw = String(value || "").trim();
@@ -346,8 +348,6 @@ function sampleBySeq(plan, seq) {
   });
 }
 
-const WIDTH_CAUTION_M = 4.0; // 2t(1.94m)+余裕。これ未満は目視確認。
-
 async function loadAudit(run) {
   try {
     const response = await fetch(
@@ -356,17 +356,7 @@ async function loadAudit(run) {
     );
     if (!response.ok) return null;
     const payload = await response.json();
-    const map = {};
-    (payload.items || []).forEach(function (item) {
-      const width = item.width || {};
-      if (width.width_m == null) return;
-      map[item.seq] = {
-        width_m: Number(width.width_m),
-        raw_m: width.raw_width_m == null ? null : Number(width.raw_width_m),
-        confidence: width.confidence == null ? null : Number(width.confidence),
-      };
-    });
-    return map;
+    return auditMapFrom(payload);
   } catch (err) {
     return null;
   }
@@ -405,26 +395,14 @@ function updateWidthSummary() {
     box.textContent = "";
     return;
   }
-  const values = Object.keys(state.audit).map(function (key) {
-    return state.audit[key].width_m;
-  });
-  if (!values.length) {
+  const summary = widthSummary(state.audit, WIDTH_CAUTION_M);
+  if (!summary) {
     box.hidden = true;
     return;
   }
-  const narrow = values.filter(function (value) {
-    return value < WIDTH_CAUTION_M;
-  }).length;
-  const min = Math.min.apply(null, values);
   box.hidden = false;
-  box.className = narrow ? "width-summary warn" : "width-summary";
-  box.textContent =
-    "推定幅 " +
-    min.toFixed(1) +
-    "〜" +
-    Math.max.apply(null, values).toFixed(1) +
-    "m" +
-    (narrow ? " ・ 4.0m 未満 " + narrow + " 枚（要目視確認）" : "");
+  box.className = summary.narrow ? "width-summary warn" : "width-summary";
+  box.textContent = summaryText(summary);
 }
 
 function renderAcquired() {
@@ -756,19 +734,6 @@ async function downloadZip() {
   link.remove();
   URL.revokeObjectURL(url);
   el.acquireStatus.textContent = "ZIP ダウンロード完了（" + done + " 枚）";
-}
-
-function formatDuration(seconds) {
-  const total = Math.max(0, Math.round(seconds));
-  const min = Math.floor(total / 60);
-  const sec = total % 60;
-  return min + ":" + String(sec).padStart(2, "0");
-}
-
-function estimateGitHubSeconds(okCount, shards) {
-  // 実測: probe 6.5s/点、セットアップ約60s、plan/merge 約30s、画像GET/保存 約15s
-  const perShard = Math.ceil(okCount / shards) * 6.5;
-  return 60 + 20 + perShard + 15 + 15;
 }
 
 function planRequestBody() {

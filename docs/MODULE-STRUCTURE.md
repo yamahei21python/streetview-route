@@ -148,3 +148,28 @@ entrypoint として探すため（プラットフォーム要件）。中身は
 - `planning/acquire.py` の具象 `BudgetGuard` 依存 → `ImageBudget` Protocol
 - `POLYLINE_QUALITY` を `domain/types.py` へ移動（planning は infra を見ない）
 - ローカル Google Static 取得でも駅構内 pano を補修（`fetch` が `pano_guard` を使用）
+
+## 道路幅・頭上・通行判定（road 系）
+
+| 層 | モジュール | 責務 |
+|---|---|---|
+| domain | `domain/geo.py` | 距離・点-線分距離・ポリライン投影（基準緯度は引数） |
+| planning | `planning/pano_march.py` | パノラマ基準サンプリング（純関数） |
+| planning | `planning/pano_sampling.py` | マーチ結果 → `SamplePoint` 変換 |
+| providers | `providers/pano_tiles.py` | パノラマタイル取得と equirect stitch |
+| providers | `providers/overpass.py` | OSM 道路属性（種別・規制タグ） |
+| jobs | `jobs/road_cv.py` | 画像解析（IPM・幅・頭上・電線） |
+| jobs | `jobs/road_nadir.py` | 真下画像の幅測定 |
+| jobs | `jobs/pano_view.py` | equirect → 透視描画 |
+| jobs | `jobs/road_vlm.py` | Gemini Decision 1 判定と融合 |
+| jobs | `jobs/road_pipeline.py` | 1枚の編成（解析→LLM→nadir→融合→補正）IO なし |
+| jobs | `jobs/road_batch.py` | manifest 一括処理（CLI と GHA が共用） |
+| jobs | `jobs/road_overlay.py` | overlay/BEV 描画 |
+| jobs | `jobs/road_audit.py` | OSM と画像の突合 |
+| jobs | `jobs/published_width.py` | 国土数値情報 N13 の幅員区分と比較 |
+| jobs | `jobs/verdict.py` | 車両寸法による通行判定 |
+| apps/cli | `road_cv.py` | 引数・表示のみ（処理は road_batch） |
+| apps/cli | `road_calib.py` / `road_verdict.py` / `road_audit_run.py` | 校正・判定・GHA 監査 |
+
+- カメラ高さの既定は **2.5m**（Street View 車載）。ここが唯一のスケール源
+- 狭道の幅補正は 1.8m（6m 未満のみ、ばらつきが大きいとき）。N13 41点で校正
