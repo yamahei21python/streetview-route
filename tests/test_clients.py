@@ -182,6 +182,51 @@ def test_compute_route_drive_traffic_free_sends_no_traffic_model() -> None:
     assert "routingPreference" not in body
 
 
+def test_leg_end_is_added_as_final_maneuver() -> None:
+    payload = _routes_payload()
+    # 最後の step は start だけ。leg.endLocation を終点として足す
+    payload["routes"][0]["legs"][0]["endLocation"] = {
+        "latLng": {"latitude": 35.0020004, "longitude": 139.0020004}
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with _client(httpx.MockTransport(handler)) as client:
+        routes = RoutesClientImpl(_geo(), client=client, key="test-key")
+        result = routes.compute_route(
+            Place(label="a", lat=35.0, lng=139.0),
+            Place(label="b", lat=35.002, lng=139.002),
+            [],
+            "WALK",
+            "TRAFFIC_FREE",
+        )
+
+    assert result.legs[0].maneuver_points[-1] == (35.0020004, 139.0020004)
+
+
+def test_far_leg_end_is_not_added_as_maneuver() -> None:
+    payload = _routes_payload()
+    payload["routes"][0]["legs"][0]["endLocation"] = {
+        "latLng": {"latitude": 35.5, "longitude": 139.5}
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with _client(httpx.MockTransport(handler)) as client:
+        routes = RoutesClientImpl(_geo(), client=client, key="test-key")
+        result = routes.compute_route(
+            Place(label="a", lat=35.0, lng=139.0),
+            Place(label="b", lat=35.002, lng=139.002),
+            [],
+            "WALK",
+            "TRAFFIC_FREE",
+        )
+
+    assert result.legs[0].maneuver_points == ((35.0, 139.0), (35.002, 139.002))
+
+
 def test_compute_route_walk_has_no_traffic_model() -> None:
     bodies: list[dict[str, Any]] = []
 

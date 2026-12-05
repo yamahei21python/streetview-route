@@ -34,6 +34,8 @@ TRAFFIC_MODELS: tuple[str, ...] = ("TRAFFIC_FREE", "BEST_GUESS")
 # 既定 OVERVIEW は少数点。40〜100 m 間隔で道路上の点を求める用途には粗いので常に明示する。
 # store.plan_cache_key の polyline_quality と同じ値（request に送る値が key に入る）。
 POLYLINE_QUALITY = "HIGH_QUALITY"
+# leg.endLocation を終端 maneuver として採用する許容（polyline 終端との差・度）
+_END_MATCH_DEG = 5e-5  # 約 5 m
 
 # CONTRACT-R3 B2 の最終 mask（9 名）。live 1 回で 400 を出さないための確定値。
 # 各行は「何を確かめる字段か」。
@@ -49,6 +51,10 @@ FIELD_MASK_FIELDS: tuple[str, ...] = (
     "routes.legs.steps.navigationInstruction.maneuver",  # step が実在することの確認（無くても致命傷にしない）
 )
 FIELD_MASK = ",".join(FIELD_MASK_FIELDS)
+
+
+def _close_deg(a: Point, b: Point, tolerance: float) -> bool:
+    return abs(a[0] - b[0]) <= tolerance and abs(a[1] - b[1]) <= tolerance
 
 
 def _snippet(obj: Any, limit: int = 600) -> str:
@@ -307,7 +313,33 @@ class RoutesClientImpl:
             for j, step in enumerate(steps)
             if (point := self._step_start(step, f"{where}.steps[{j}]")) is not None
         )
+        # 終点も必ず撮る。steps は startLocation しか持たないため、最後の step の
+        # 終点（= leg の endLocation）を maneuver に足す。欠落は許容。
+        end = self._leg_end(leg, where)
+        if (
+            end is not None
+            and (not maneuver_points or end != maneuver_points[-1])
+            # 復号 polyline の終端と大きくずれる endLocation は採用しない
+            # （sampler は maneuver が polyline 頂点上にある前提）
+            and _close_deg(end, points[-1], _END_MATCH_DEG)
+        ):
+            maneuver_points = maneuver_points + (end,)
         return LegGeometry(points=points, distance_m=distance_m, maneuver_points=maneuver_points)
+
+    def _leg_end(self, leg: Any, where: str) -> Point | None:
+        """leg の endLocation（= 目的地）を返す。欠落は None。"""
+        end = leg.get("endLocation") if isinstance(leg, dict) else None
+        if not isinstance(end, dict):
+            return None
+        latlng = end.get("latLng")
+        if not isinstance(latlng, dict):
+            return None
+        if "latitude" not in latlng or "longitude" not in latlng:
+            return None
+        return (
+            _as_float(latlng["latitude"], f"{where}.endLocation.latLng.latitude"),
+            _as_float(latlng["longitude"], f"{where}.endLocation.latLng.longitude"),
+        )
 
     def _step_start(self, step: Any, where: str) -> Point | None:
         if not isinstance(step, dict):
