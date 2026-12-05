@@ -35,6 +35,16 @@ import {
   summaryText,
   widthSummary,
 } from "./lib/audit.js";
+import {
+  getAudit,
+  getManifest,
+  getRunStatus,
+  postAcquire,
+  postAudit,
+  postCancel,
+  postPlan,
+  postRun,
+} from "./lib/api.js";
 
 const el = {
   origin: document.getElementById("origin"),
@@ -349,17 +359,8 @@ function sampleBySeq(plan, seq) {
 }
 
 async function loadAudit(run) {
-  try {
-    const response = await fetch(
-      "/r2/runs/" + encodeURIComponent(run) + "/road_audit.json",
-      { cache: "no-store" }
-    );
-    if (!response.ok) return null;
-    const payload = await response.json();
-    return auditMapFrom(payload);
-  } catch (err) {
-    return null;
-  }
+  const payload = await getAudit(run);
+  return payload ? auditMapFrom(payload) : null;
 }
 
 function widthRow(audit) {
@@ -444,22 +445,7 @@ function renderAcquired() {
 }
 
 async function loadRun(run, note) {
-  let manifestResponse = null;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    manifestResponse = await fetch(
-      "/r2/runs/" + encodeURIComponent(run) + "/manifest.json",
-      { cache: "no-store" }
-    );
-    if (manifestResponse.ok) break;
-    if (manifestResponse.status !== 404) break;
-    await new Promise(function (resolve) {
-      setTimeout(resolve, 2000);
-    });
-  }
-  if (!manifestResponse || !manifestResponse.ok) {
-    throw new Error("manifest HTTP " + (manifestResponse ? manifestResponse.status : "?"));
-  }
-  const manifest = await manifestResponse.json();
+  const manifest = await getManifest(run);
   state.run = run;
   state.acquired = (manifest.items || [])
     .filter(function (item) {
@@ -561,15 +547,7 @@ async function acquireAudit() {
   }
   state.auditStarted = true;
   try {
-    const response = await fetch("/api/audit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run: state.run, items: items }),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error("HTTP " + response.status + ": " + text.slice(0, 120));
-    }
+    await postAudit(state.run, items);
     pollAudit(state.run);
   } catch (err) {
     state.auditStarted = false;
@@ -628,27 +606,17 @@ async function acquireImages() {
     el.acquireStatus.textContent =
       "取得中 " + done + " / " + ok.length + "（失敗 " + failed + "）";
     try {
-      const response = await fetch("/api/acquire", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          run: state.run,
-          image_params: state.imageParams,
-          items: chunk.map(function (s) {
-            return {
-              seq: s.seq,
-              pano_id: s.pano_id,
-              heading_deg: s.heading_deg,
-            };
-          }),
+      const data = await postAcquire({
+        run: state.run,
+        image_params: state.imageParams,
+        items: chunk.map(function (s) {
+          return {
+            seq: s.seq,
+            pano_id: s.pano_id,
+            heading_deg: s.heading_deg,
+          };
         }),
       });
-      const data = await response.json().catch(function () {
-        return null;
-      });
-      if (!response.ok) {
-        throw new Error((data && data.detail) || "HTTP " + response.status);
-      }
       (data.results || []).forEach(function (row) {
         if (row.status === "saved") {
           state.acquired.push(row);
@@ -795,17 +763,7 @@ async function acquireViaGithub() {
 
   let start;
   try {
-    const response = await fetch("/api/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    start = await response.json().catch(function () {
-      return null;
-    });
-    if (!response.ok) {
-      throw new Error((start && start.detail) || "HTTP " + response.status);
-    }
+    start = await postRun(body);
   } catch (err) {
     el.acquireStatus.textContent = "起動失敗: " + String(err.message || err);
     el.acquire.disabled = false;
@@ -833,11 +791,7 @@ async function acquireViaGithub() {
     });
     let status;
     try {
-      const response = await fetch(
-        "/api/run-status?id=" + encodeURIComponent(state.run)
-      );
-      status = await response.json();
-      if (!response.ok) throw new Error(status.detail || "status HTTP " + response.status);
+      status = await getRunStatus(state.run);
     } catch (err) {
       el.acquireStatus.textContent = "状態取得失敗: " + String(err.message || err);
       continue;
@@ -890,23 +844,11 @@ async function cancelAcquire() {
   el.acquireCancel.disabled = true;
   el.acquireStatus.textContent = "中止しています…";
   try {
-    const response = await fetch("/api/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run: state.run }),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error("HTTP " + response.status + ": " + text.slice(0, 120));
-    }
+    await postCancel(state.run);
     // queued 中はキャンセルが無視されることがある。開始後に一度だけ再送する。
     setTimeout(function () {
       if (!state.busy) return;
-      fetch("/api/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ run: state.run }),
-      }).catch(function () {});
+      postCancel(state.run).catch(function () {});
     }, 8000);
   } catch (err) {
     el.acquireStatus.textContent = "中止できません: " + String(err.message || err);
@@ -941,18 +883,7 @@ async function submitPlan() {
   el.planButton.disabled = true;
   el.planButton.textContent = "計画中…";
   try {
-    const response = await fetch("/api/plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await response.json().catch(function () {
-      return null;
-    });
-    if (!response.ok) {
-      const detail = (data && data.detail) || "HTTP " + response.status;
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
-    }
+    const data = await postPlan(body);
     state.imageParams = data.image_params || null;
     renderPlanResult(data.plan, data.estimate);
     drawPlan(data.plan);
