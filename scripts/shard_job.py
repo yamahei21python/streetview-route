@@ -426,10 +426,13 @@ def outdoor_pano_near(
     route: RouteGeometry,
     geo: GeoMathImpl,
     sample: SamplePoint,
+    *,
+    reject_indoor: bool = True,
 ) -> tuple[dict, float] | None:
-    """撮像点→ルート沿い ±20..100 m の順に、屋外 pano を探す。
+    """撮像点→ルート沿い ±20..100 m の順に pano を探す。
 
-    返り値は (pano 情報, 撮像点からの沿い距離差)。駅構内 pano は捨てる。
+    返り値は (pano 情報, 撮像点からの沿い距離差)。
+    reject_indoor=True（車）のときだけ駅構内 pano を捨てる。徒歩は屋内も通る。
     """
     legs = list(route.legs)
     ranges: list[tuple[float, float]] = []
@@ -468,7 +471,7 @@ def outdoor_pano_near(
         # 画像が取れない pano を選ぶと、その点だけ失敗するので必ず確かめる。
         if pano_thumb(client, pano["pano"], size=64) is None:
             continue
-        if is_indoor_pano(client, session, key, pano["pano"]):
+        if reject_indoor and is_indoor_pano(client, session, key, pano["pano"]):
             continue
         return pano, shift
     return None
@@ -481,15 +484,19 @@ def repair_samples(
     client: httpx.Client,
     session: str | None,
     key: str,
+    *,
+    reject_indoor: bool,
 ) -> int:
-    """穴と駅構内 pano を、近傍の屋外 pano で置き換える。
+    """穴（と車のときは駅構内 pano）を、近傍 pano で置き換える。
 
-    google_web の probe は駅ホームの pano を返すことがあり、そのまま取得すると
-    電車内の写真になる。metadata で駅施設と分かったら屋外を探し直す。
+    google_web の probe は駅ホームの pano を返すことがあり、車でそのまま取得すると
+    電車内の写真になる。車のときだけ屋内を探し直す（徒歩は屋内もあり得る）。
     """
     fixed = 0
     for item in samples:
         if item.status == "ok" and item.pano_id:
+            if not reject_indoor:
+                continue
             if not is_indoor_pano(client, session, key, item.pano_id):
                 continue
             reason = "駅構内の pano のため除外"
@@ -497,7 +504,9 @@ def repair_samples(
             reason = "google_web で pano が見つからない"
         else:
             continue
-        found = outdoor_pano_near(client, session, key, route, geo, item)
+        found = outdoor_pano_near(
+            client, session, key, route, geo, item, reject_indoor=reject_indoor
+        )
         if found is None:
             if item.status == "ok":
                 item.status = "hole"
@@ -510,11 +519,8 @@ def repair_samples(
         item.pano_lat = pano.get("lat")
         item.pano_lng = pano.get("lng")
         item.captured_date = pano.get("date")
-        item.skip_reason = (
-            reason + f"（ルート沿い {shift:.0f} m の屋外 pano で代替）"
-            if shift
-            else reason + "（同じ地点の屋外 pano で代替）"
-        )
+        where = f"ルート沿い {shift:.0f} m" if shift else "同じ地点"
+        item.skip_reason = reason + f"（{where}の pano で代替）"
         fixed += 1
     return fixed
 
@@ -714,6 +720,7 @@ def main() -> int:
                 fix_client,
                 tile_session,
                 os.environ["SVR_SERVER_KEY"],
+                reject_indoor=route.travel_mode == "DRIVE",
             )
         if fixed:
             print(f"shard={shard}/{shards} repaired={fixed}", flush=True)
