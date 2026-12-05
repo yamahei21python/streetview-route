@@ -37,12 +37,21 @@ import {
   syncDensityInputs,
   waypointValues,
 } from "./app/plan.js";
+import {
+  acquireAudit,
+  acquireImages,
+  acquireViaGithub,
+  auditWanted,
+  cancelAcquire,
+  downloadZip,
+  loadRun,
+  setAuditOn,
+  startAuditIfNeeded,
+} from "./app/acquire.js";
 import { state } from "./app/state.js";
 
 "use strict";
 
-// 画像取得は Pages Functions（R2 binding + server key）がある環境だけ。
-const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
 
 
 
@@ -85,24 +94,6 @@ const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
 
 
 
-function newRunId() {
-  const stamp = new Date()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\..+$/, "Z");
-  return "web-" + stamp;
-}
-
-function sampleBySeq(plan, seq) {
-  return (plan.samples || []).find(function (s) {
-    return s.seq === seq;
-  });
-}
-
-async function loadAudit(run) {
-  const payload = await getAudit(run);
-  return payload ? auditMapFrom(payload) : null;
-}
 
 
 
@@ -112,407 +103,37 @@ async function loadAudit(run) {
 
 
 
-async function loadRun(run, note) {
-  const manifest = await getManifest(run);
-  state.run = run;
-  state.acquired = (manifest.items || [])
-    .filter(function (item) {
-      return item.status === "saved" && item.r2_key;
-    })
-    .map(function (item) {
-      return {
-        seq: item.seq,
-        bytes: item.bytes,
-        r2_key: item.r2_key,
-        r2_url: item.r2_url,
-        pano_id: item.pano_id,
-        heading_deg: item.heading_deg,
-        lat: item.lat,
-        lng: item.lng,
-      };
-    });
-  state.audit = await loadAudit(run);
-  const manifestTotal = (manifest.items || []).length;
-  state.acquireComplete =
-    state.acquired.length > 0 && state.acquired.length === manifestTotal;
-  el.acquireBox.hidden = false;
-  renderAcquired();
-  updateWidthSummary();
-  state.auditStarted = false;
-  el.acquireStatus.textContent = "";
-  if (state.auditStarted && auditWanted() && !state.audit) {
-    pollAudit(state.run);
-  } else {
-    startAuditIfNeeded();
-  }
-}
-
-let auditTimer = null;
-
-function auditWanted() {
-  return !!(el.auditAuto && el.auditAuto.classList.contains("on"));
-}
-
-function setAuditOn(on) {
-  el.auditAuto.classList.toggle("on", Boolean(on));
-  el.auditAuto.setAttribute("aria-pressed", on ? "true" : "false");
-}
-
-function startAuditIfNeeded() {
-  if (!state.run || !state.acquired.length) return;
-  if (state.audit || state.auditStarted) return;
-  if (!auditWanted()) return;
-  acquireAudit();
-}
-
-function pollAudit(run) {
-  if (auditTimer) clearInterval(auditTimer);
-  const started = Date.now();
-  if (el.auditAuto) el.auditAuto.disabled = true;
-  el.acquireStatus.textContent = "道幅を計算中（数分）…";
-  auditTimer = setInterval(async function () {
-    if (Date.now() - started > 20 * 60 * 1000) {
-      clearInterval(auditTimer);
-      auditTimer = null;
-      if (el.auditAuto) el.auditAuto.disabled = false;
-      el.acquireStatus.textContent = "道幅の計算がタイムアウト（画像は表示済み）";
-      return;
-    }
-    const audit = await loadAudit(run);
-    if (!audit) return;
-    clearInterval(auditTimer);
-    auditTimer = null;
-    state.audit = audit;
-    renderAcquired();
-    updateWidthSummary();
-    if (el.auditAuto) el.auditAuto.disabled = false;
-    el.acquireStatus.textContent =
-      "道幅を反映（" + Object.keys(audit).length + " 枚） ・ 舵切りは目視確認";
-  }, 10000);
-}
-
-async function acquireAudit() {
-  if (!state.run || !state.acquired.length) {
-    el.acquireStatus.textContent = "先に画像を取得してください";
-    return;
-  }
-  const items = state.acquired
-    .filter(function (item) {
-      return item.pano_id;
-    })
-    .map(function (item) {
-      return {
-        seq: item.seq,
-        pano_id: item.pano_id,
-        heading_deg: item.heading_deg || 0,
-        lat: item.lat,
-        lng: item.lng,
-      };
-    });
-  if (!items.length) {
-    el.acquireStatus.textContent = "pano_id が無く道幅を計算できません";
-    return;
-  }
-  state.auditStarted = true;
-  try {
-    await postAudit(state.run, items);
-    pollAudit(state.run);
-  } catch (err) {
-    state.auditStarted = false;
-    el.acquireStatus.textContent = "道幅の計算を開始できません: " + String(err.message || err);
-  }
-}
-
-async function publishManifest(plan, items) {
-  // manifest が書けないと、画像は R2 にあっても一覧に出ない。黙って成功にしない。
-  const body = JSON.stringify({
-    run: state.run,
-    manifest: {
-      version: 1,
-      generated_at: new Date().toISOString(),
-      provider: "google_static",
-      license: "Google-Maps-Platform-Terms",
-      attribution: "Google Maps",
-      route: plan.route,
-      items: items,
-    },
-  });
-  return publishWithRetry({
-    fetchImpl: fetch,
-    url: "/api/publish",
-    body: body,
-  });
-}
-
-async function acquireImages() {
-  const plan = state.lastPlan;
-  if (!plan) return;
-  const ok = (plan.samples || []).filter(function (s) {
-    return s.status === "ok";
-  });
-  if (!ok.length) return;
-  if (ok.length > 500) {
-    el.acquireStatus.textContent = "一度に取得できるのは 500 枚まで";
-    return;
-  }
-  if (!window.confirm(ok.length + " 枚を取得する。")) {
-    return;
-  }
-
-  state.run = newRunId();
-  state.acquired = [];
-  el.acquire.disabled = true;
-  el.acquireResults.innerHTML = "";
-  el.downloadZip.disabled = true;
-
-  const chunkSize = 20;
-  let done = 0;
-  let failed = 0;
-  let publishFailed = false;
-  for (let i = 0; i < ok.length; i += chunkSize) {
-    const chunk = ok.slice(i, i + chunkSize);
-    el.acquireStatus.textContent =
-      "取得中 " + done + " / " + ok.length + "（失敗 " + failed + "）";
-    try {
-      const data = await postAcquire({
-        run: state.run,
-        image_params: state.imageParams,
-        items: chunk.map(function (s) {
-          return {
-            seq: s.seq,
-            pano_id: s.pano_id,
-            heading_deg: s.heading_deg,
-          };
-        }),
-      });
-      (data.results || []).forEach(function (row) {
-        if (row.status === "saved") {
-          state.acquired.push(row);
-          done += 1;
-        } else {
-          failed += 1;
-        }
-      });
-    } catch (err) {
-      failed += chunk.length;
-      el.acquireStatus.textContent = "取得エラー: " + String(err.message || err);
-    }
-    renderAcquired();
-  }
-
-  if (state.acquired.length) {
-    const items = state.acquired.map(function (row) {
-      const sample = sampleBySeq(plan, row.seq) || {};
-      return {
-        seq: row.seq,
-        pano_id: sample.pano_id || null,
-        captured_date: sample.captured_date || null,
-        lat: sample.lat,
-        lng: sample.lng,
-        heading_deg: sample.heading_deg,
-        file: "images/" + String(row.seq).padStart(4, "0") + ".jpg",
-        bytes: row.bytes,
-        status: "saved",
-        error: null,
-        r2_key: row.r2_key,
-        r2_url: row.r2_url,
-      };
-    });
-    const publishError = await publishManifest(plan, items);
-    if (publishError) {
-      publishFailed = true;
-      console.error("manifest publish failed:", publishError);
-    }
-  }
-
-  el.acquire.disabled = false;
-  el.acquireStatus.textContent =
-    "完了 " +
-    state.acquired.length +
-    " 枚 / 失敗 " +
-    failed +
-    (publishFailed
-      ? " / manifest 保存失敗（一覧に反映されない。再取得で復旧）"
-      : "") +
-    "（" +
-    state.run +
-    "）";
-  renderAcquired();
-}
-
-async function downloadZip() {
-  if (!window.JSZip) {
-    el.acquireStatus.textContent = "ZIP ライブラリを読み込めない";
-    return;
-  }
-  if (!state.acquired.length) return;
-  const zip = new JSZip();
-  let done = 0;
-  for (const item of state.acquired) {
-    const name = String(item.seq).padStart(4, "0") + ".jpg";
-    try {
-      const response = await fetch("/r2/" + item.r2_key);
-      if (!response.ok) continue;
-      zip.file(name, await response.blob());
-    } catch (_err) {
-      continue;
-    }
-    done += 1;
-    el.acquireStatus.textContent = "ZIP 作成中 " + done + " / " + state.acquired.length;
-  }
-  const blob = await zip.generateAsync({ type: "blob" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = (state.run || "images") + ".zip";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-  el.acquireStatus.textContent = "ZIP ダウンロード完了（" + done + " 枚）";
-}
 
 
 
-function renderAcquireCountdown() {
-  if (!state.ghStartedAt) return;
-  const elapsed = Math.max(0, (Date.now() - state.ghStartedAt) / 1000);
-  const remaining = Math.max(0, state.ghEstimateSec - elapsed);
-  const timing =
-    remaining > 0 ? " ・ 残り約 " + formatDuration(remaining) : " ・ まもなく完了";
-  el.acquireStatus.textContent = "起動中" + timing;
-}
 
-async function acquireViaGithub() {
-  const plan = state.lastPlan;
-  if (!plan) return;
-  if (!window.confirm("GitHub Actions で google_web 取得を実行する。規約リスクあり。")) {
-    return;
-  }
-  el.acquire.disabled = true;
-  el.acquireGh.disabled = true;
-  state.busy = true;
-  updatePlanAvailability();
-  el.acquireCancel.hidden = false;
-  el.acquireStatus.textContent = "GitHub Actions を起動中…";
 
-  const okCount = (plan.samples || []).filter(function (s) {
-    return s.status === "ok";
-  }).length;
-  const body = planRequestBody();
-  body.shard_count = okCount > 8 ? 4 : 1;
-  body.with_audit = auditWanted();
-  if (body.with_audit) {
-    body.samples = (plan.samples || [])
-      .filter(function (sample) {
-        return sample.pano_id;
-      })
-      .map(function (sample) {
-        return {
-          seq: sample.seq,
-          pano_id: sample.pano_id,
-          heading_deg: sample.heading_deg,
-          lat: sample.lat,
-          lng: sample.lng,
-        };
-      });
-  }
 
-  let start;
-  try {
-    start = await postRun(body);
-  } catch (err) {
-    el.acquireStatus.textContent = "起動失敗: " + String(err.message || err);
-    el.acquire.disabled = false;
-    el.acquireGh.disabled = false;
-    state.busy = false;
-    el.acquireCancel.hidden = true;
-    updatePlanAvailability();
-    return;
-  }
 
-  state.run = start.run_id;
-  state.auditStarted = Boolean(start.audit_started);
-  state.acquired = [];
-  state.ghStartedAt = Date.now();
-  state.ghEstimateSec = estimateGitHubSeconds(okCount, body.shard_count || 1);
-  el.acquireResults.innerHTML = "";
-  el.downloadZip.disabled = true;
 
-  const ticker = setInterval(renderAcquireCountdown, 1000);
-  renderAcquireCountdown();
-  const deadline = Date.now() + 20 * 60 * 1000;
-  while (Date.now() < deadline) {
-    await new Promise(function (resolve) {
-      setTimeout(resolve, 5000);
-    });
-    let status;
-    try {
-      status = await getRunStatus(state.run);
-    } catch (err) {
-      el.acquireStatus.textContent = "状態取得失敗: " + String(err.message || err);
-      continue;
-    }
-    if (status.created_at) {
-      const created = Date.parse(status.created_at);
-      if (Number.isFinite(created) && created < state.ghStartedAt) {
-        state.ghStartedAt = created;
-      }
-    }
-    if (status.status !== "completed") renderAcquireCountdown();
-    if (status.status === "completed") {
-      clearInterval(ticker);
-      if (status.conclusion !== "success") {
-        el.acquireStatus.textContent =
-          status.conclusion === "cancelled"
-            ? "中止しました"
-            : "GitHub Actions 失敗（" + (status.html_url || "ログを確認") + "）";
-        el.acquire.disabled = false;
-        el.acquireGh.disabled = false;
-        state.busy = false;
-        el.acquireCancel.hidden = true;
-        updatePlanAvailability();
-        return;
-      }
-      try {
-        await loadRun(state.run, "GitHub 完了");
-      } catch (err) {
-        el.acquireStatus.textContent = "結果取得失敗: " + String(err.message || err);
-      }
-      el.acquire.disabled = false;
-      el.acquireGh.disabled = false;
-      state.busy = false;
-      el.acquireCancel.hidden = true;
-      updatePlanAvailability();
-      return;
-    }
-  }
-  clearInterval(ticker);
-  el.acquireStatus.textContent = "タイムアウト（" + state.run + "）";
-  el.acquire.disabled = false;
-  el.acquireGh.disabled = false;
-  state.busy = false;
-  el.acquireCancel.hidden = true;
-  updatePlanAvailability();
-}
 
-async function cancelAcquire() {
-  if (!state.run) return;
-  el.acquireCancel.disabled = true;
-  el.acquireStatus.textContent = "中止しています…";
-  try {
-    await postCancel(state.run);
-    // queued 中はキャンセルが無視されることがある。開始後に一度だけ再送する。
-    setTimeout(function () {
-      if (!state.busy) return;
-      postCancel(state.run).catch(function () {});
-    }, 8000);
-  } catch (err) {
-    el.acquireStatus.textContent = "中止できません: " + String(err.message || err);
-  } finally {
-    el.acquireCancel.disabled = false;
-  }
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 // ---------------------------------------------------------------- events
 
