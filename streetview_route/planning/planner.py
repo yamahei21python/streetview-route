@@ -133,7 +133,8 @@ class Planner:
         self._sample_builder: SampleBuilder = sample_builder or _default_sample_builder
         # provider は composition root（apps/cli/plan.py 等）が必ず注入する。
         self._image_source = image_source
-        self._source: ImageSource | None = None
+        # 注入された provider をそのまま使う。plan() で未注入を検出する。
+        self._source: ImageSource | None = image_source
         self._route: RouteGeometry | None = None
         self._hits: dict[tuple[float, float], PanoHit | None] = {}
         self._budget_capped: tuple[int, int] | None = None
