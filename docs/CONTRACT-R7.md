@@ -44,7 +44,7 @@ GET https://streetviewpixels-pa.clients6.google.com/v1/thumbnail
 
 ## B. provider `google_web` の仕様（実装指示 U-free）
 
-- `svr/core/imagery/google_web.py` に `ImageSource` 実装（`provider_id = "google_web"`、`license_id = "google-maps-tos"`、`attribution_for() = "Google Maps"`）
+- `streetview_route/providers/google_web.py` に `ImageSource` 実装（`provider_id = "google_web"`、`license_id = "google-maps-tos"`、`attribution_for() = "Google Maps"`）
 - **probe（1 run につき browser 1 個・page 1 個）**：`playwright.sync_api`（chromium、`--headless` の可否は A1 の追加実測で確定）。各 sample 点で A1 の URL に goto → `performance` entries を poll（`providers.google_web.settle_ms` まで、100 ms 刻み）→ `panoid` を取る。**panoid が無ければ `None`＝穴**（既存の穴適応に乗る）。**page は使い回す**（点ごとに launch しない）。`providers.google_web.probe_timeout_ms`（既定 20000）
 - **画像**：`lh3` template が手元にあればそれを優先（`=w<W>-h<H>-k-no-pi<pitch>-ya<yaw>-ro0-fo<fov>` を組み立て）。無ければ A2 の streetviewpixels（UA ヘッダ必須、key 参照しない）
 - **黒 stub 検出**：返した bytes が `providers.google_web.blank_max_bytes`（既定 **4096**。実測 黒 1,760 / 実画像 69,644）以下なら **画像なし＝穴**

@@ -34,21 +34,21 @@
 
 ## C. 実装仕様 U-imgprov（R6）。これは変更してよいもの
 
-**C1. provider 抽象**（新規 `svr/core/imagery/`）
-- `base.py`: `ImageSource` Protocol（`provider_id: str`、`license_id: str`、`attribution_for(hit) -> str`、`plan_probes(route, points) -> list[PanoHit | None]`、`image_ref(point, hit, heading_deg) -> ImageRef`、`pricing_view() -> dict`）。失敗は `svr/core/errors.py` の既存語彙（`ProviderError` を追加して `RouteError`/`ImageError` とは区別する）
-- `google_static.py`: 既存 `svr/api/streetview_client.py` を **そのまま**後ろに回す（挙動・URL・課金语义を変えない）。`attribution_for` は `"Google Maps"`（`docs/CONTRACT-R5.md`）
+**C1. provider 抽象**（新規 `streetview_route/providers/`）
+- `base.py`: `ImageSource` Protocol（`provider_id: str`、`license_id: str`、`attribution_for(hit) -> str`、`plan_probes(route, points) -> list[PanoHit | None]`、`image_ref(point, hit, heading_deg) -> ImageRef`、`pricing_view() -> dict`）。失敗は `streetview_route/{domain,planning,infra}/errors.py` の既存語彙（`ProviderError` を追加して `RouteError`/`ImageError` とは区別する）
+- `google_static.py`: 既存 `streetview_route/providers/streetview_client.py` を **そのまま**後ろに回す（挙動・URL・課金语义を変えない）。`attribution_for` は `"Google Maps"`（`docs/CONTRACT-R5.md`）
 - `mapillary.py`: token は環境変数 `SVR_MAPILLARY_TOKEN`（**暗黙のフォールバックを作らない**）。`plan_probes` は **route bbox を 1 回**叩いて (`fields=id,computed_geometry,compass_angle,captured_at,is_pano,camera_type,width,height,thumb_1024_url,creator`) → ローカルで各 sample に最近傍一致。**距離が `providers.mapillary.max_match_m`（既定 50）を超えたら穴**。bbox が 0.01 平方度を超える場合は **分割して merge**（分割数は config の `providers.mapillary.max_bbox_splits`、既定 4。超でたら `ProviderError`）
 - `image_ref` は `thumb_1024_url`（クロップしない）+ `display_url`（embed）+ `compass_angle` を保持。**画像 bytes を取得しない経路を許す**（保存しないモード）
 
 **C2. 実行単位の切替**（ユーザー選択どおり: 1 回の plan/run は 1 provider）
 - `config.yaml` に `provider: "google_static"` と `providers.google_static.*` / `providers.mapillary.*`（`max_match_m`、`min_quality_score`（既定 null = 使わない）、`prefer_pano: true`）
-- `scripts/plan.py` に `--provider {google_static,mapillary}`（既定は config）。token 無しで mapillary を選んだら **exit 2**（1 行、既存の key 無しと同じ語彙）。不正値は exit 2
-- 混在（地点ごとにフォールバック）は **しない**。`svr/core/store.py` の `plan_cache_key` に `provider_id` を含める（別 provider は別 cache。pano_id を key に入れない規則はそのまま）
+- `streetview_route/apps/cli/plan.py` に `--provider {google_static,mapillary}`（既定は config）。token 無しで mapillary を選んだら **exit 2**（1 行、既存の key 無しと同じ語彙）。不正値は exit 2
+- 混在（地点ごとにフォールバック）は **しない**。`streetview_route/{domain,planning,infra}/store.py` の `plan_cache_key` に `provider_id` を含める（別 provider は別 cache。pano_id を key に入れない規則はそのまま）
 
 **C3. 見積と帰属は provider から**
 - `estimate.py` の `attribution` / `attribution_note` は **ハードコードをやめて provider から取る**。mapillary は `"© Mapillary <creator.username> (CC-BY-SA-4.0)"` の形（sample ごとに作者が違うため、JSON の `samples[].attribution` に入れる）
 - mapillary の `pricing_view()` は `unit_usd` を **実測された 0** として出し、金額の `unknown` を増やさない。ただし `rate_limits`（search 10,000/min 等）と「Mapillary は課金無し」の 1 行を `note` に書く。**料金が 0 でも「無料上限」の話は Google 側にだけある**（free_month_caps は provider ごとに付ける。mapillary は caps 無し）
-- 画像の枚数制御・穴適応（間隔半減、`min_interval_m`）は **provider 非依存のまま**（`svr/core/planner.py` のロジックを変えない）
+- 画像の枚数制御・穴適応（間隔半減、`min_interval_m`）は **provider 非依存のまま**（`streetview_route/{domain,planning,infra}/planner.py` のロジックを変えない）
 
 **C4. test**
 - mapillary fixture（search 応答 shape）で: 最近傍一致、`max_match_m` 超は穴、`is_pano=false` だけの候補は `prefer_pano` で後回し、bbox 分割、token 無しは exit 2、`--provider` 不正値 exit 2、provider 違いで plan cache key が変わる（2 providers で compute 回数が混ざらない）、`samples[].attribution` に作者と CC-BY-SA が出る
@@ -58,4 +58,4 @@
 - KartaView / Panoramax / Mapilio の実装（`ImageSource` を差し替えられる位置を残すだけでよい）
 - Google Maps のスクレイピングをデータ源にすること（規約）
 - equirect のクロップ（derivative 化してライセンス表示が増える。M2 で viewer 側に寄せる）
-- `scripts/verify_apis.py` の mapillary 検査（M3）
+- `streetview_route/apps/cli/bench/verify_apis.py` の mapillary 検査（M3）

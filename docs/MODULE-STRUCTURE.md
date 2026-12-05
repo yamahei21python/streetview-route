@@ -1,7 +1,7 @@
 # モジュール構造
 
 2026-12-05 の再編。目的は「このリポジトリを部品として他の用途に使える」こと。
-トップレベル名は `streetview_route` 固定。`svr` は**互換 shim**（段階移行中）。
+トップレベル名は `streetview_route` 固定。旧 `svr/*` と `scripts/*` は削除済み。
 
 ## レイヤと依存方向
 
@@ -87,41 +87,45 @@ streetview_route/
 
 | 旧 | 新 |
 |---|---|
-| `svr/core/types.py` | `streetview_route/domain/types.py` |
-| `svr/core/errors.py` | `streetview_route/domain/errors.py` |
-| `svr/core/geo.py` | `streetview_route/domain/geo.py` |
-| `svr/core/sampler.py` | `streetview_route/domain/sampler.py` |
-| `svr/core/objective.py` | `streetview_route/domain/objective.py` |
-| `svr/core/planner.py` | `streetview_route/planning/planner.py` |
-| `svr/core/estimate.py` | `streetview_route/planning/estimate.py` |
-| `svr/core/acquire.py` | `streetview_route/planning/acquire.py` |
-| `svr/core/imagery/*.py` | `streetview_route/providers/*.py` |
-| `svr/api/routes_client.py` | `streetview_route/providers/routes.py` |
-| `svr/api/streetview_client.py` | `streetview_route/providers/streetview.py` |
-| `svr/core/store.py` | `streetview_route/infra/store.py` |
-| `svr/core/budget_guard.py` | `streetview_route/infra/budget.py` |
-| `svr/core/r2.py` | `streetview_route/infra/r2.py` |
-| `svr/core/env.py` | `streetview_route/infra/env.py` |
-| `svr/config.py` | `streetview_route/config.py` |
-| `scripts/plan.py` | `streetview_route/apps/cli/plan.py` |
-| `scripts/samples_job.py` | `streetview_route/apps/cli/samples.py` |
-| `scripts/shard_job.py` | `streetview_route/apps/cli/shard.py` |
-| `scripts/merge_job.py` | `streetview_route/apps/cli/merge.py` |
-| `scripts/fetch.py` | `streetview_route/apps/cli/fetch.py` |
+| `streetview_route/{domain,planning,infra}/types.py` | `streetview_route/domain/types.py` |
+| `streetview_route/{domain,planning,infra}/errors.py` | `streetview_route/domain/errors.py` |
+| `streetview_route/{domain,planning,infra}/geo.py` | `streetview_route/domain/geo.py` |
+| `streetview_route/{domain,planning,infra}/sampler.py` | `streetview_route/domain/sampler.py` |
+| `streetview_route/{domain,planning,infra}/objective.py` | `streetview_route/domain/objective.py` |
+| `streetview_route/{domain,planning,infra}/planner.py` | `streetview_route/planning/planner.py` |
+| `streetview_route/{domain,planning,infra}/estimate.py` | `streetview_route/planning/estimate.py` |
+| `streetview_route/{domain,planning,infra}/acquire.py` | `streetview_route/planning/acquire.py` |
+| `streetview_route/providers/*.py` | `streetview_route/providers/*.py` |
+| `streetview_route/providers/routes_client.py` | `streetview_route/providers/routes.py` |
+| `streetview_route/providers/streetview_client.py` | `streetview_route/providers/streetview.py` |
+| `streetview_route/{domain,planning,infra}/store.py` | `streetview_route/infra/store.py` |
+| `streetview_route/{domain,planning,infra}/budget_guard.py` | `streetview_route/infra/budget.py` |
+| `streetview_route/{domain,planning,infra}/r2.py` | `streetview_route/infra/r2.py` |
+| `streetview_route/{domain,planning,infra}/env.py` | `streetview_route/infra/env.py` |
+| `streetview_route/config.py` | `streetview_route/config.py` |
+| `streetview_route/apps/cli/plan.py` | `streetview_route/apps/cli/plan.py` |
+| `streetview_route/apps/cli/samples.py` | `streetview_route/apps/cli/samples.py` |
+| `streetview_route/apps/cli/shard.py` | `streetview_route/apps/cli/shard.py` |
+| `streetview_route/apps/cli/merge.py` | `streetview_route/apps/cli/merge.py` |
+| `streetview_route/apps/cli/fetch.py` | `streetview_route/apps/cli/fetch.py` |
 | `app.py`（実体） | `streetview_route/apps/api.py` |
 
-旧パスはすべて再輸出 shim。`scripts/*.py` も CLI を呼ぶだけのラッパ。
+旧パスは削除済み（2026-12-05 クリーンアップ）。`scripts/` にはシェル（gcp_setup, test_runner）だけが残る。
 
-## 最終クリーンアップ（前方互換を切るとき）
+## クリーンアップ完了記録（2026-12-05）
 
-1. `svr/` を削除（`tests` の import は新パス済み）
-2. `scripts/{plan,fetch,samples_job,shard_job,merge_job}.py` を削除
-3. root `app.py` を削除し、`vercel.json` の functions を
-   `streetview_route/apps/api.py` に変更（Vercel の entrypoint 指定）
-4. `pyproject` の `packages` から `svr*` を外す
-5. ベンチ系 `scripts/{method_bench,heading_bench,compare_headings,verify_apis}.py` を
-   `streetview_route/apps/cli/bench/` へ移動
-6. docs の `scripts/...` 表記を新パスへ一括置換
+| 実施 | 内容 |
+|---|---|
+| 削除 | `svr/`（互換 shim 全廃） |
+| 削除 | `scripts/{plan,fetch,samples_job,shard_job,merge_job}.py` |
+| 移動 | ベンチ・診断 → `streetview_route/apps/cli/bench/` |
+| 移動 | `scripts/actions_job.py` → `apps/cli/dev_actions.py`（subprocess を `python -m streetview_route` へ） |
+| 変更 | GHA: `python -m streetview_route {samples,shard,merge,bench-method}` |
+| 変更 | `pyproject` packages から `svr*` を除去 |
+| 変更 | docs の旧パス表記を一括置換 |
+
+`app.py`（root）だけは**残す**。Vercel Python ランタイムが root の `app.py` / `index.py` を
+entrypoint として探すため（プラットフォーム要件）。中身は 1 行の再輸出のみ。
 
 ## 境界のルール（今後の変更時）
 

@@ -42,7 +42,7 @@ SCORE_CROP = (0.25, 0.55, 0.75, 0.95)  # left, top, right, bottom
 
 
 def load_plan_cli():
-    """CLI の plan モジュール（旧 scripts/plan.py）。"""
+    """CLI の plan モジュール。"""
     from streetview_route.apps.cli import plan as module
 
     return module

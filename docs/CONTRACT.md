@@ -1,6 +1,6 @@
 # 実装契約（委任 units 共通）
 
-先に `svr/core/types.py` と `svr/core/errors.py` を読むこと。**それらを変更しない**。
+先に `streetview_route/{domain,planning,infra}/types.py` と `streetview_route/{domain,planning,infra}/errors.py` を読むこと。**それらを変更しない**。
 
 ## 共通ルール
 - Python 3.12。型注釈必須。`from __future__ import annotations`
@@ -16,15 +16,15 @@
 
 | unit | 作るファイル |
 |---|---|
-| U-geo | `svr/core/geo.py`, `tests/test_geo.py` |
-| U-sampler | `svr/core/sampler.py`, `tests/test_sampler.py` |
-| U-clients | `svr/api/routes_client.py`, `svr/api/streetview_client.py`, `tests/test_clients.py` |
-| U-guard | `svr/core/budget_guard.py`, `svr/core/store.py`, `tests/test_guard_store.py` |
-| U-planner | `svr/core/planner.py`, `tests/test_planner.py` |
+| U-geo | `streetview_route/{domain,planning,infra}/geo.py`, `tests/test_geo.py` |
+| U-sampler | `streetview_route/{domain,planning,infra}/sampler.py`, `tests/test_sampler.py` |
+| U-clients | `streetview_route/providers/routes_client.py`, `streetview_route/providers/streetview_client.py`, `tests/test_clients.py` |
+| U-guard | `streetview_route/{domain,planning,infra}/budget_guard.py`, `streetview_route/{domain,planning,infra}/store.py`, `tests/test_guard_store.py` |
+| U-planner | `streetview_route/{domain,planning,infra}/planner.py`, `tests/test_planner.py` |
 
 import 経路: `from svr.core.types import ...`, `from svr.core.errors import ...`, `from svr.core.geo import GeoMathImpl` 等。リポジトリ直下に package `svr/` がある前提（editable install 済、または `PYTHONPATH=.`）。
 
-## U-geo: `svr/core/geo.py`
+## U-geo: `streetview_route/{domain,planning,infra}/geo.py`
 `class GeoMathImpl` として `types.GeoMath` のメソッドを実装。
 
 - `decode_polyline(encoded) -> list[Point]`: Google の encoded polyline（`levels[0]` 形式、lat/lng 交互、`(value << 1) ^ -(value)` の zigzag、chunk = 5 bit、0x20 以上で継続）。`value & 1` で lng、`value >> 1` で lat。`/1e5`。不正文字列は `ValueError`
@@ -33,7 +33,7 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
 - `bearing_deg(a, b) -> float`: 0..360 の真北基準方位
 - `point_at_distance(points, cumulative, distance_m) -> (Point, float)`: 補間点は線形（短距離なので平面補間可）。`distance_m` が範囲外なら端に clamp して、その端の heading を返す。**先頭 1 点のみで heading が決まらない場合**（points が 1 個）は `ValueError`
 
-## U-sampler: `svr/core/sampler.py`
+## U-sampler: `streetview_route/{domain,planning,infra}/sampler.py`
 `def build_samples(route: RouteGeometry, density: DensityConfig, geo: GeoMath) -> list[SamplePoint]`
 
 決定的アルゴリズム（順序を変えない）:
@@ -49,7 +49,7 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
 
 テスト: 合成 polyline（単純な直線・L 字・穴の出る長い leg）で、枚数制御・maneuver 保持・間隔上下限・整列・重複排除・heading を検証。
 
-## U-clients: `svr/api/*`
+## U-clients: `streetview_route/providers/*`
 - `routes_client.py`: `class RoutesClientImpl`。`POST https://routes.googleapis.com/directions/v2:computeRoutes`
   - header `X-Goog-Api-Key`, `X-Goog-FieldMask`, `Content-Type: application/json`
   - body: `origin` / `destination` は座標があれば `{"location":{"latLng":{"latitude":..,"longitude":..}}}`、無ければ `{"address":"..."}`（`Place` どちらか 1 つだけ使う。両方ある場合は latLng を優先）。`intermediates`（最大 5、超過は `ValueError`）、`travelMode`（`WALK`|`DRIVE`）、`DRIVE` のとき `drivingOptions: {"trafficModel": <TRAFFIC_FREE|BEST_GUESS>}`
@@ -62,7 +62,7 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
   - `build_image_url(sample, params)`: `GET https://maps.googleapis.com/maps/api/streetview` に `pano=<sample.pano_id>`（無ければ `location=lat,lng`）、`size`, `fov`, `pitch`, `radius`, `source`, `heading=<sample.heading_deg>`, `return_error_code=true`。**fetch しない。URL を返すだけ**
   - key は `SVR_SERVER_KEY` から読むが、**文字列リテラルに埋め込まない**（env 読み取り関数経由。無ければ `MissingKeyError`）
 
-## U-guard: `svr/core/budget_guard.py`, `svr/core/store.py`
+## U-guard: `streetview_route/{domain,planning,infra}/budget_guard.py`, `streetview_route/{domain,planning,infra}/store.py`
 - `budget_guard.py`: `class BudgetGuard`。単位は**画像リクエスト 1 枚**。日次 / 月次の 2 層。`check_and_raise(kind="image")` → 上限超過なら `BudgetExceeded`（現在値と上限を含める）。`record(kind="image", n=1)`。状態は JSON ファイル（`budget_state.json`）。月跨ぎ・日跨ぎで自動リセット。スレッドセーフ（lock）。**メタデータ probe は計数しない**（無料のため）
 - `store.py`: `class PlanStore`
   - cache key: `sha256(canonical_json({origin, intermediates, destination, travel_mode, traffic_model, density, image_params}))`。**pano_id は key に含めない**（公式に「pano ID は変わる。座標を保存しろ」。保存は可だが key にしない）
@@ -70,7 +70,7 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
   - `save_plan(result)` / `load_plan(key)`。backend は 2 種: ローカル（`out/.cache` の JSON）と本番（Vercel Blob の REST + `BLOB_READ_WRITE_TOKEN`）。**本番 backend の実装は `NotImplementedError("verify in M3")` でよいが、引数と例外の形は決める**
   - 読み取り失敗は `StorageError`（黙って None を返さない）
 
-## U-planner: `svr/core/planner.py`
+## U-planner: `streetview_route/{domain,planning,infra}/planner.py`
 `class Planner:` `__init__(self, routes: RoutesClient, geo: GeoMath, guard: BudgetGuard, store: PlanStore, config: dict)`
 - `def plan(self, origin, destination, intermediates, travel_mode, density, image_params, probe_cache: bool = True) -> PlanResult`
   1. `routes.compute_route(...)` → `RouteGeometry`

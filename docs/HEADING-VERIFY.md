@@ -30,5 +30,5 @@ leg 境界の重複頂点は1点に潰す。
 ## 検証コマンド
 ```sh
 .venv/bin/python -m pytest -q
-.venv/bin/python scripts/compare_headings.py   # 読み取り専用・ネットワーク禁止
+.venv/bin/python streetview_route/apps/cli/bench/compare.py   # 読み取り専用・ネットワーク禁止
 ```

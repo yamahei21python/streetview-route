@@ -157,10 +157,10 @@ curl -sS -o /tmp/svr-check.jpg \
 file /tmp/svr-check.jpg   # JPEG なら OK
 ```
 
-まとめ検査（`scripts/verify_apis.py` は未作成。作った後の想定インターフェース）:
+まとめ検査（`streetview_route/apps/cli/bench/verify_apis.py` は未作成。作った後の想定インターフェース）:
 
 ```bash
-python scripts/verify_apis.py --project streetview-route
+python streetview_route/apps/cli/bench/verify_apis.py --project streetview-route
 # 期待する検査項目:
 #   metadata 200 + status=OK
 #   computeRoutes 1 本 + distanceMeters 取得

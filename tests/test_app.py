@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import app as app_module
+from streetview_route.apps import api as app_module
 from streetview_route.domain.types import (
     DensityConfig,
     LegGeometry,

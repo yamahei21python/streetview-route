@@ -33,11 +33,11 @@ GitHub Actions の secret:
 ```
 GEMINI_API_KEY
 ```
-`scripts/shard_job.py` が読む。無ければ従来の画像ヒューリスティック。
+`streetview_route/apps/cli/shard.py` が読む。無ければ従来の画像ヒューリスティック。
 
 ## 5. 実測（4 ルート）
 
-`scripts/heading_bench.py`:
+`streetview_route/apps/cli/bench/heading.py`:
 ```
 谷中 / 浅草 / 銀座 / 多摩
 14 サンプル（取得可能な点）
@@ -59,14 +59,14 @@ confidence 中央値 0.43
 
 ## 7. 実装
 
-- `scripts/shard_job.py`: `gemini_choice()` / `choose_heading()`
-- `scripts/heading_bench.py`: 複数ルートの検証用
+- `streetview_route/apps/cli/shard.py`: `gemini_choice()` / `choose_heading()`
+- `streetview_route/apps/cli/bench/heading.py`: 複数ルートの検証用
 - `pyproject.toml`: `free` extra に `pillow` / `numpy`（フォールバック用）
 - `docs/DENSITY.md`: 密度・heading の全体
 
 ## 8. 方式比較（GitHub Actions・無料枠）
 
-4ルート × 5点で 4 方式を比較（`scripts/method_bench.py`）。
+4ルート × 5点で 4 方式を比較（`streetview_route/apps/cli/bench/method.py`）。
 
 | 方式 | 内容 | 結果 |
 |---|---|---|

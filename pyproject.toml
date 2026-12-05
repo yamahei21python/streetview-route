@@ -24,7 +24,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-# `svr` は互換 shim。実体は streetview_route 側に置く。
+# 実体は streetview_route 側。scripts/ は開発用シェルのみ。
 packages = [
   "streetview_route",
   "streetview_route.domain",
@@ -33,11 +33,8 @@ packages = [
   "streetview_route.infra",
   "streetview_route.apps",
   "streetview_route.apps.cli",
+  "streetview_route.apps.cli.bench",
   "streetview_route.jobs",
-  "svr",
-  "svr.core",
-  "svr.core.imagery",
-  "svr.api",
 ]
 
 [tool.pytest.ini_options]

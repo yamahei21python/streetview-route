@@ -19,8 +19,11 @@ from pathlib import Path
 
 import httpx
 
-ROOT = Path(__file__).resolve().parent.parent
-RUN_DIR = ROOT / "out" / "ci"
+from streetview_route.settings import Settings, find_project_root
+
+ROOT = find_project_root()
+SETTINGS = Settings.load()
+RUN_DIR = SETTINGS.ci_dir()
 PLAN = RUN_DIR / "plan.json"
 
 
@@ -47,7 +50,9 @@ def main() -> int:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     argv = [
         sys.executable,
-        str(ROOT / "scripts" / "plan.py"),
+        "-m",
+        "streetview_route",
+        "plan",
         "--config",
         str(ROOT / "config.yaml"),
         "--origin",
@@ -74,7 +79,9 @@ def main() -> int:
     run(
         [
             sys.executable,
-            str(ROOT / "scripts" / "fetch.py"),
+            "-m",
+            "streetview_route",
+            "fetch",
             "--plan",
             str(PLAN),
             "--out",

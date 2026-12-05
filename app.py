@@ -1,23 +1,10 @@
-"""Vercel / uvicorn の入口（互換 shim）。
+"""Vercel / uvicorn の入口。実体は `streetview_route.apps.api`。
 
-実体は `streetview_route.apps.api`。アプリ生成はそちら。
+Vercel の Python ランタイムは root の `app.py`（または `index.py`）を探すため、
+このファイルだけはプラットフォーム要件として残す。
 """
 from __future__ import annotations
 
-from streetview_route.apps.api import (
-    BudgetGuard,
-    PlanOutcome,
-    Settings,
-    app,
-    budget_limits_from_config,
-    create_app,
-)
+from streetview_route.apps.api import app
 
-__all__ = [
-    "BudgetGuard",
-    "PlanOutcome",
-    "Settings",
-    "app",
-    "budget_limits_from_config",
-    "create_app",
-]
+__all__ = ["app"]

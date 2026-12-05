@@ -5,7 +5,6 @@ HTTP は MockTransport のみ（実ネットワーク禁止）。
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import sys
@@ -33,14 +32,9 @@ from streetview_route.domain.types import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PLAN_PATH = REPO_ROOT / "scripts" / "plan.py"
 CONFIG_PATH = REPO_ROOT / "config.yaml"
 
-_spec = importlib.util.spec_from_file_location("plan_cli_provider", PLAN_PATH)
-assert _spec is not None and _spec.loader is not None
-plan_cli = importlib.util.module_from_spec(_spec)
-sys.modules["plan_cli_provider"] = plan_cli
-_spec.loader.exec_module(plan_cli)
+from streetview_route.apps.cli import plan as plan_cli  # noqa: E402
 
 API_KEY = "test-key"
 MAPILLARY_TOKEN = "test-mapillary-token"

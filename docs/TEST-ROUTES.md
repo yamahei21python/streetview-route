@@ -12,7 +12,7 @@
 
 使う理由: 住宅地と小店舗路が続くので WALK の polyline が出やすい。距離が短いので 1 回の撮像コストが小さい。谷中銀座・夕やけだんだん方面は画に良い。
 
-`scripts/verify_apis.py` の既定はこの 2 点。`scripts/plan.py` でも座標で渡せる（`--origin 35.72766,139.76700`）。**住所で渡すと computeRoutes が geocode する**（別の Geocoding API は叩かない。応答の `geocodingResults` に `placeId` が返る）。
+`streetview_route/apps/cli/bench/verify_apis.py` の既定はこの 2 点。`streetview_route/apps/cli/plan.py` でも座標で渡せる（`--origin 35.72766,139.76700`）。**住所で渡すと computeRoutes が geocode する**（別の Geocoding API は叩かない。応答の `geocodingResults` に `placeId` が返る）。
 
 ## 穴（coverage 欠け）検証の候補 — **未検証。probe で測るまで断定しない**
 1. 浅草寺五重塔 → 吾妻橋 → 隅田川テラス（川沿いのテラスは pano が遠い/off になり得る）
@@ -22,7 +22,7 @@
 M1 の probe で「穴 0」なら別の候補を足す（穴処理の実データが無いと interval 適応が検証できない）。
 
 ## 経由地（`via`）検証の 1 本（M1 の live 1 回に足す。追加の課金は無い）
-`scripts/plan.py --origin 35.72766,139.76700 --waypoint 35.72765,139.76686 --destination 35.71997,139.76066`
+`streetview_route/apps/cli/plan.py --origin 35.72766,139.76700 --waypoint 35.72765,139.76686 --destination 35.71997,139.76066`
 （**谷中銀座の東端**（OSM way "Yanaka Ginza", Nishi-Nippori 3-chome, `35.72765,139.76686`）を 1 個挟む。**同一リクエスト内で検査できるので課金は 1 回のまま**。起点とは約 160 m 東）
 見るもの: `legs` が **1 本のまま**か（stopover になると 2 本に分裂する）、`via: true` が `WALK` で受理されるか。拒否されたら stopover を前提に planner の leg 扱いを決め直す（`docs/CONTRACT-R3.md` C）。
 ※ 夕やけだんだん（谷中展望台）は OSM/Nominatim で座標を取れなかった。**推測で座標を書かない**。上記は実測済み way の端点だけを使う。

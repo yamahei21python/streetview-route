@@ -1,7 +1,7 @@
 """M2 ローカル UI + M3 閲覧 UI。FastAPI が static / viewer / api を同一プロセスで出す。
 
 課金方針:
-- `/api/plan` は既存 `scripts/plan.py` の配線をそのまま使う（computeRoutes 1 回 + 無料 metadata）。
+- `/api/plan` は`apps/cli/plan.py` の配線をそのまま使う（computeRoutes 1 回 + 無料 metadata）。
 - 画像は取得しない。`estimate` は取得前の計画 URL と枚数だけ。
 - `/viewer` は保存済み manifest を読むだけ（Google 課金なし。地図は OSM）。
 - `SVR_SERVER_KEY` はブラウザへ返さない。`/api/map-config` が返すのは

@@ -46,7 +46,7 @@ routes.legs.steps.navigationInstruction.maneuver
 - `navigationInstruction.maneuver` は「maneuver 点を人の説明に使うため」ではなく、**step が実在することの確認**として取る（無くても致命傷にしない）。
 - mask に書いても応答から欠けうるフィールド（A5）: `steps[].distanceMeters` / `steps[].startLocation` / `steps[].endLocation` / `legs[].startLocation` / `legs[].endLocation` → **欠落は例外にしない**。`steps` が 1 つも無い leg は例外にする（歩行で step が 0 は異常）。
 
-**B3. `plan_cache_key` から `traffic_model` を外す（`svr/core/store.py`）**
+**B3. `plan_cache_key` から `traffic_model` を外す（`streetview_route/{domain,planning,infra}/store.py`）**
 A2 が事実なら、`TRAFFIC_FREE` と `BEST_GUESS` で polyline も distance も変わらないのに、cache key が分かれて **同じ route で 2 回課金**する。key に含めるもの: origin / intermediates（`via` の値も含む）/ destination / travel_mode / **polylineQuality** / density / image_params。
 - `RouteGeometry.traffic_model`（要求値の記録）はそのまま残す。ただし **`Planner` は `travel_mode != "DRIVE"` に traffic_model が要求されたら `warnings` に 1 行**（「WALK では trafficModel は効かない。polyline は変わらない」）を追記する。黙って無視しない。
 

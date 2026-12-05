@@ -15,6 +15,10 @@ commands:
   samples   GHA plan job（route と撮像点だけ）
   shard     GHA shard job（担当点の probe と画像取得）
   merge     GHA merge job（fragment を manifest に統合）
+  bench-method    heading 方式の比較（開発用）
+  bench-heading   Gemini heading の単体検証（開発用）
+  bench-compare   heading の版間差（読み取り専用）
+  verify-apis     GCP API の診断
 """
 
 
@@ -27,6 +31,10 @@ def _load(command: str):
         "samples": "streetview_route.apps.cli.samples",
         "shard": "streetview_route.apps.cli.shard",
         "merge": "streetview_route.apps.cli.merge",
+        "bench-method": "streetview_route.apps.cli.bench.method",
+        "bench-heading": "streetview_route.apps.cli.bench.heading",
+        "bench-compare": "streetview_route.apps.cli.bench.compare",
+        "verify-apis": "streetview_route.apps.cli.bench.verify_apis",
     }
     if command not in modules:
         raise SystemExit(USAGE)

@@ -16,7 +16,7 @@ OUT = SETTINGS.ci_dir() / "samples.json"
 
 
 def load_plan_cli():
-    """CLI の plan モジュール（旧 scripts/plan.py）。"""
+    """CLI の plan モジュール。"""
     from streetview_route.apps.cli import plan as module
 
     return module

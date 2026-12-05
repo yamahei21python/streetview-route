@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -26,7 +25,6 @@ from streetview_route.domain.types import SamplePoint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "config.yaml"
-PLAN_PATH = REPO_ROOT / "scripts" / "plan.py"
 
 PANOID = "0EKfpaCwCO74FmTNUDwFzw"
 LH3_BASE = "https://lh3.googleusercontent.com/gpms-cs-s/TOKEN"
@@ -36,11 +34,7 @@ TILE = (
     f"?cb_client=maps_sv.tactile&panoid={PANOID}&x=1&y=2"
 )
 
-_spec = importlib.util.spec_from_file_location("plan_cli_web", PLAN_PATH)
-assert _spec is not None and _spec.loader is not None
-plan_cli = importlib.util.module_from_spec(_spec)
-sys.modules["plan_cli_web"] = plan_cli
-_spec.loader.exec_module(plan_cli)
+from streetview_route.apps.cli import plan as plan_cli  # noqa: E402
 
 
 # ---------------------------------------------------------------- fakes

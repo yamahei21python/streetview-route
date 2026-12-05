@@ -12,7 +12,13 @@ import json
 import os
 import sys
 
-DEFAULT_GLOB = "out/35-72766-139-76700-35-71997-139-76066/*/plan.json"
+from pathlib import Path
+
+from streetview_route.settings import find_project_root
+
+DEFAULT_GLOB = str(
+    find_project_root() / "out" / "35-72766-139-76700-35-71997-139-76066" / "*" / "plan.json"
+)
 
 
 def load_headings(path: str) -> dict[int, float]:

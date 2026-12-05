@@ -5,8 +5,8 @@
 統合結果: 86 テスト通過。以下 3 点の統合上の穴を塞ぐ。
 
 ## R1-1 probe cache の名前整合
-`svr/core/planner.py` の `PlanStore` Protocol と呼び出しが `get_probe` を要求している。
-実装（`svr/core/store.py`）は `load_probe`。→ **planner 側を `load_probe` に寄せる**（store は変更しない）。
+`streetview_route/{domain,planning,infra}/planner.py` の `PlanStore` Protocol と呼び出しが `get_probe` を要求している。
+実装（`streetview_route/{domain,planning,infra}/store.py`）は `load_probe`。→ **planner 側を `load_probe` に寄せる**（store は変更しない）。
 
 ## R1-2 plan cache の配線（未配線だった）
 `Planner.plan()` は `save_plan` / `load_plan` を一度も呼んでいない。DESIGN の「同一条件の再生成は再課金しない」が効いていない。

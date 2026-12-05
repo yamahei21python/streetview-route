@@ -24,7 +24,7 @@ jobs:
           pip install -e ".[free]"
           python -m playwright install --with-deps chromium
       - name: Run heading benchmark
-        run: python scripts/method_bench.py
+        run: python -m streetview_route bench-method
       - name: Upload contact sheets
         uses: actions/upload-artifact@v4
         with:

@@ -1,6 +1,6 @@
 # M3 画像取得（acquire）と Vercel Blob
 
-実装: `svr/core/acquire.py`、`scripts/fetch.py`、`svr/core/store.py`（Blob backend）。
+実装: `streetview_route/{domain,planning,infra}/acquire.py`、`streetview_route/apps/cli/fetch.py`、`streetview_route/{domain,planning,infra}/store.py`（Blob backend）。
 実通信テストはしない（httpx MockTransport のみ）。
 
 ## 1. 取得単位
@@ -35,7 +35,7 @@ manifest の `bytes` は保存した実サイズ。skip は既存ファイルの
 
 ## 4. 失敗時の扱い
 
-- CLI `scripts/fetch.py`: **1 枚失敗は exit 0**。失敗は `manifest.json` の `items[].status="failed"` と
+- CLI `streetview_route/apps/cli/fetch.py`: **1 枚失敗は exit 0**。失敗は `manifest.json` の `items[].status="failed"` と
   `error` に残す。件数は標準出力に出す（「0 件保存で成功」にしない）。
 - exit code:
   - 0: 取得完了（一部 failed を含む）
@@ -94,7 +94,7 @@ manifest の `bytes` は保存した実サイズ。skip は既存ファイルの
 
 公開保存の推奨は R2（`docs/M3-R2.md`）。以下は Vercel Blob の実装仕様。
 
-`svr/core/store.py`。token は `BLOB_READ_WRITE_TOKEN`（`read_env` 経由）。
+`streetview_route/{domain,planning,infra}/store.py`。token は `BLOB_READ_WRITE_TOKEN`（`read_env` 経由）。
 無ければ `ConfigError`（0 件扱いにしない）。
 
 ### キャッシュ（plan / probe）

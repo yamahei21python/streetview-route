@@ -73,10 +73,10 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 
 ```bash
 # 1) 計画（必要なら）
-.venv/bin/python scripts/plan.py ... --provider google_web
+.venv/bin/python streetview_route/apps/cli/plan.py ... --provider google_web
 
 # 2) 取得 + R2
-.venv/bin/python scripts/fetch.py --plan <run>/plan.json --upload-r2
+.venv/bin/python streetview_route/apps/cli/fetch.py --plan <run>/plan.json --upload-r2
 
 # 3) ブラウザを再読み込み（latest が指す先が変わる）
 ```

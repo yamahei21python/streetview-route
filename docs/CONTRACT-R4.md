@@ -38,10 +38,10 @@ pricing:
     compute_routes: 10000
     map_load: 10000
 ```
-- `svr/config.py` は上のキーを追加で要求する（**既定値を作らない**方針は維持。`free_month_caps` が無い今は ConfigError）。
+- `streetview_route/config.py` は上のキーを追加で要求する（**既定値を作らない**方針は維持。`free_month_caps` が無い今は ConfigError）。
 - `null` を 0 にしない方針はそのまま（`streetview_metadata_unit_usd: 0` は**実測された 0**であって null ではない）。
 
-**C2. `svr/core/estimate.py` の `cost_estimate_usd` を 2 视图にする**（断定しない）:
+**C2. `streetview_route/{domain,planning,infra}/estimate.py` の `cost_estimate_usd` を 2 视图にする**（断定しない）:
 ```
 cost_estimate_usd: {
   "unit_usd": {image, route_call, map_load},          # list price

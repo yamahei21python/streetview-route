@@ -266,7 +266,7 @@ curl -sS -o /tmp/svr-check.jpg \\
   "https://maps.googleapis.com/maps/api/streetview?size=640x640&location=35.681236,139.767125&return_error_code=true&key=\$SVR_SERVER_KEY"
 
 # 3) まとめて検査する場合 (未実装。docs 参照)
-python scripts/verify_apis.py --project $PROJECT_ID
+python -m streetview_route verify-apis --project $PROJECT_ID
 EOF
 }
 

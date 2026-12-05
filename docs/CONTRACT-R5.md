@@ -44,7 +44,7 @@ attribution は Google の UI が描画する（同じく消せない）。た�
 | B3 | seq・距離・撮影年（`captured_date`）などの自前テキストは **画像の外**（上の見出しか下のキャプション領域、別要素）。画像の上に半透明オーバーレイを掛けて同じ辺を覆わない | 同視覚コンテナ内だが隠さない |
 | B4 | カードは border / background color / 影 / 余白で **Google 由来のコンテンツだと区別**する | 公式 "visually distinguish" 要求 |
 | B5 | 1 枚ごとの追加透かし・「Google Maps」テロップは**付けない**（画像内に既にあり） | A2 |
-| B6 | ページ フッターにテキスト attribution を 1 行（`translate="no"`、1 行、ローカライズしない）。`svr/core/estimate.py` の `attribution` 値は `Google Maps` のまま | A5。地図 UI 用の明示も兼ねる |
+| B6 | ページ フッターにテキスト attribution を 1 行（`translate="no"`、1 行、ローカライズしない）。`streetview_route/{domain,planning,infra}/estimate.py` の `attribution` 値は `Google Maps` のまま | A5。地図 UI 用の明示も兼ねる |
 | B7 | Maps JS の地図が描画する attribution / ロゴを CSS で隠さない。Full-Screen を使わない設定にする | A6 |
 | B8 | Blob に保存するのは **attribution 焼き込み込みの元画像のまま**。透かしを落とした副本を作らない | 内容の改変 = alter |
 | B9 | `pano_id` の保存は caching 例外（公式明記）。plan に記録する `pano_id` はこの例外で正しい | policies "Exceptions from caching restrictions" |

@@ -14,7 +14,7 @@
           - computeRoutes 1 回 + 無料 metadata
 ```
 
-- 画像取得は従来どおりローカル `scripts/fetch.py`。
+- 画像取得は従来どおりローカル `streetview_route/apps/cli/fetch.py`。
 - 公開 API は **計画と見積だけ**。`google_web` は Vercel で動かない（Chromium 不可）。
 - Vercel の FS は読み取り専用。cache・予算台帳は `/tmp/svr`（インスタンス毎）。
 

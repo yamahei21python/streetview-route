@@ -3,14 +3,14 @@
 `docs/CONTRACT.md` と `docs/CONTRACT-R1.md` が先。それらを変えていない前提で、M1 の残り 2 unit だけを定義する。
 
 ## 確定した前提（R1 までで実在するもの）
-- `svr/core/planner.py` の `Planner.plan(...)` は `PlanResult` を返す。**画像を取得しない**（`image_url` は URL 文字列だけ。課金は実取得時）
-- `svr/core/budget_guard.py` の `BudgetGuard`（`check_and_raise(kind, n)` / `record(kind, n)` / `used` / `remaining`）
-- `svr/core/store.py` の `PlanStore`（local backend: `<root>/plans|probes/<key>.json`）
-- `svr/api/routes_client.py` の `RoutesClientImpl(geo=...)`、`svr/api/streetview_client.py` の `StreetViewClientImpl`、`svr/core/env.py` の `require_env`
-- `svr/core/geo.py` の `GeoMathImpl`
+- `streetview_route/{domain,planning,infra}/planner.py` の `Planner.plan(...)` は `PlanResult` を返す。**画像を取得しない**（`image_url` は URL 文字列だけ。課金は実取得時）
+- `streetview_route/{domain,planning,infra}/budget_guard.py` の `BudgetGuard`（`check_and_raise(kind, n)` / `record(kind, n)` / `used` / `remaining`）
+- `streetview_route/{domain,planning,infra}/store.py` の `PlanStore`（local backend: `<root>/plans|probes/<key>.json`）
+- `streetview_route/providers/routes_client.py` の `RoutesClientImpl(geo=...)`、`streetview_route/providers/streetview_client.py` の `StreetViewClientImpl`、`streetview_route/{domain,planning,infra}/env.py` の `require_env`
+- `streetview_route/{domain,planning,infra}/geo.py` の `GeoMathImpl`
 - config は `config.yaml` に集約（コードにハードコードしない）。`pricing.*` は `null` 可 → 見積では「単価不明」として出す（0 円として化かない）
 
-## U-config: `svr/config.py` + `tests/test_config.py`
+## U-config: `streetview_route/config.py` + `tests/test_config.py`
 ```python
 def load_config(path: str | Path) -> dict      # YAML を読む。無ければ ConfigError（路径を含む）
 def density_from_config(cfg: dict) -> DensityConfig
@@ -23,7 +23,7 @@ def budget_limits_from_config(cfg: dict) -> dict  # images_per_day / images_per_
 - `max_waypoints` を超える経由地はここで弾かない（client 側の `ValueError` に任せる）
 - test: 実 `config.yaml`（リポジトリにある本物）が読めること。欠落・型違い・禁止値の拒否。`null` が `None` のまま残ること
 
-## U-estimate: `svr/core/estimate.py` + `tests/test_estimate.py`
+## U-estimate: `streetview_route/{domain,planning,infra}/estimate.py` + `tests/test_estimate.py`
 ```python
 def build_estimate(result: PlanResult, pricing: dict) -> dict
 def render_summary(estimate: dict) -> str        # 人間が読む日本語 1 画面
@@ -45,7 +45,7 @@ attribution: "Google Maps"                       # 表示必須である旨を J
 - `render_summary` は枚数・穴数・間隔・推定コスト（不明なら「単価不明」）・budget 残りを 1 画面で出す。表組みは簡潔に
 - test: 合成 `PlanResult`（穴あり・重複あり・max_images で間引きあり）からキーが揃っていること、単価 `None` で `unknown` になること、件数と `estimated_images` が一致すること
 
-## U-cli: `scripts/plan.py`（新規 CLI）
+## U-cli: `streetview_route/apps/cli/plan.py`（新規 CLI）
 引数（`argparse`）:
 ```
 --config PATH          既定: リポジトリの config.yaml
@@ -64,7 +64,7 @@ attribution: "Google Maps"                       # 表示必須である旨を J
 - **画像を取得しない**。`estimated_images` が 0 の場合は exit 0 だが、`warnings` に「撮像対象 0」を残す
 - CLI は `svr` のロジックをここに書かない（parse → wire → run → print だけ）
 
-## U-verify: `scripts/verify_apis.py`（ ops スクリプト。`svr` を import しない）
+## U-verify: `streetview_route/apps/cli/bench/verify_apis.py`（ ops スクリプト。`svr` を import しない）
 `svr` が壊れていて通る診断床としての raw `httpx` 実装。1 回でkey/有効化/課金可否を切り分ける。
 ```
 --project ID        表示用（key 取得手順を出す）
@@ -82,9 +82,9 @@ attribution: "Google Maps"                       # 表示必須である旨を J
 ## 担当の分割（ここを厳守）
 | unit | 作るファイル |
 |---|---|
-| U-config | `svr/config.py`, `tests/test_config.py` |
-| U-estimate | `svr/core/estimate.py`, `tests/test_estimate.py` |
-| U-verify | `scripts/verify_apis.py` |
-| U-cli | `scripts/plan.py` |
+| U-config | `streetview_route/config.py`, `tests/test_config.py` |
+| U-estimate | `streetview_route/{domain,planning,infra}/estimate.py`, `tests/test_estimate.py` |
+| U-verify | `streetview_route/apps/cli/bench/verify_apis.py` |
+| U-cli | `streetview_route/apps/cli/plan.py` |
 
 U-cli は U-config / U-estimate の出力名に依存する。**先に U-config・U-estimate・U-verify が着地してから U-cli を作る**（上の表の順で直列）。

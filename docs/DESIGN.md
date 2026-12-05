@@ -45,7 +45,7 @@ streetview-route/                     git repo (main)。out/ と .env は管理�
   viewer/                                 計画 UI（住所/地図クリック + OSM 地図 + 見積）。Pages にデプロイ済
   viewer/functions/                       Basic Auth / R2 プロキシ / 計画 API プロキシ
   vercel.json                             Vercel API（計画の見積のみ。app.py を FastAPI として検出）
-  svr/core/r2.py                          M3 保存先（Cloudflare R2 / wrangler CLI）
+  streetview_route/{domain,planning,infra}/r2.py                          M3 保存先（Cloudflare R2 / wrangler CLI）
   tests/  test_geo test_sampler test_clients test_guard_store test_planner test_integration_local
           test_config test_estimate test_plan_cli
   docs/   DESIGN.md CONTRACT.md CONTRACT-R1.md CONTRACT-R2.md TEST-ROUTES.md gcp-setup.md
@@ -113,7 +113,7 @@ cost = N_image × unit_price(Static Street View)      # メタデータは 0
      + 1 × unit_price(computeRoutes)
      + N_map_open × unit_price(Map Load)
 ```
-- `unit_price` は **コードにハードコードしない**。`scripts/verify_apis.py` が Console 側の実測情報を出すので、それを `config.yaml` に書く（実測値の注入）
+- `unit_price` は **コードにハードコードしない**。`streetview_route/apps/cli/bench/verify_apis.py` が Console 側の実測情報を出すので、それを `config.yaml` に書く（実測値の注入）
 - 上限: 枚数 100 / ルート。ローカル budget_guard: 画像 1 日 120（Console quota 150 の下方値）、月 600
 - dry-run は画像 0。M1 の課金は computeRoutes 1 回のみ
 
@@ -130,7 +130,7 @@ Phase 2（今やらない）: Autocomplete 検索入力、左右 2 枚、過去�
 
 ## 8. 設定（`config.yaml` の実際の内容）
 
-> 実際のファイル。`svr/config.py` はここに無いキーを要求したら `ConfigError`（既定値を作らない）。`svr/core/estimate.py` は `pricing.*` が null のものを金額として出さない
+> 実際のファイル。`streetview_route/config.py` はここに無いキーを要求したら `ConfigError`（既定値を作らない）。`streetview_route/{domain,planning,infra}/estimate.py` は `pricing.*` が null のものを金額として出さない
 
 ```yaml
 # 運用値はここに寄せる。コードにハードコードしない
@@ -184,7 +184,7 @@ server:
   port: 8000
 ```
 
-cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin / intermediates / destination / travel_mode / traffic_model / density / image_params。**pano_id は含めない**（公式に「pano ID は変わる。座標を保存しろ」）。
+cache key に使う字段（`streetview_route/{domain,planning,infra}/store.py` の `plan_cache_key`）: origin / intermediates / destination / travel_mode / traffic_model / density / image_params。**pano_id は含めない**（公式に「pano ID は変わる。座標を保存しろ」）。
 
 ## 9. 未確定として明示している点（正直な残り）
 
@@ -213,16 +213,16 @@ cache key に使う字段（`svr/core/store.py` の `plan_cache_key`）: origin 
 
 | 部分 | 状態 |
 |---|---|
-| `svr/core/` types・errors・geo・sampler・budget_guard・store・planner・estimate | 実装 + test 済 |
-| `svr/api/` routes_client・streetview_client・env | 実装 + test 済（`httpx.MockTransport` のみ。実 API 未接続） |
-| `svr/config.py` | 実装 + test 済（本物の `config.yaml` が読める） |
+| `streetview_route/{domain,planning,infra}/` types・errors・geo・sampler・budget_guard・store・planner・estimate | 実装 + test 済 |
+| `streetview_route/providers/` routes_client・streetview_client・env | 実装 + test 済（`httpx.MockTransport` のみ。実 API 未接続） |
+| `streetview_route/config.py` | 実装 + test 済（本物の `config.yaml` が読める） |
 | `scripts/gcp_setup.sh` / `docs/gcp-setup.md` | 完成（`--dry-run` で gcloud 実行ゼロを確認） |
-| `scripts/verify_apis.py` | 完成。key 無しで exit 2 まで確認。**実 API 検査は未実施**（key が無い） |
-| `scripts/plan.py` | 実装 + test 済（dry-run 見積、provider 切替、plan.json に provider 記録） |
+| `streetview_route/apps/cli/bench/verify_apis.py` | 完成。key 無しで exit 2 まで確認。**実 API 検査は未実施**（key が無い） |
+| `streetview_route/apps/cli/plan.py` | 実装 + test 済（dry-run 見積、provider 切替、plan.json に provider 記録） |
 | FastAPI / static（M2） | 実装 + test 済（`app.py`、`tests/test_app.py`。実 Maps ロードは未） |
-| M3 acquire / Blob backend | 実装 + test 済（`svr/core/acquire.py`、`scripts/fetch.py`、`tests/test_acquire.py`）。画像取得は google_web で実測済。Blob 実通信は未（token 未設定） |
+| M3 acquire / Blob backend | 実装 + test 済（`streetview_route/{domain,planning,infra}/acquire.py`、`streetview_route/apps/cli/fetch.py`、`tests/test_acquire.py`）。画像取得は google_web で実測済。Blob 実通信は未（token 未設定） |
 | M3 viewer | 計画 UI に変更（画像表示は削除）。`/viewer/`、地図クリック、見積、Pages デプロイ済 |
-| M3 R2 保存 | 実装 + 実測済（`svr/core/r2.py`、`fetch.py --upload-r2`）。16 枚 + manifest を PUT/GET 確認。R2 は private |
+| M3 R2 保存 | 実装 + 実測済（`streetview_route/{domain,planning,infra}/r2.py`、`fetch.py --upload-r2`）。16 枚 + manifest を PUT/GET 確認。R2 は private |
 | M3 公開 | **デプロイ済** `https://svr-route-gallery.pages.dev/`。Pages Functions の Basic Auth + `/r2/*` プロキシ。パスワードは secret |
 | M4 計画 API | **デプロイ済** `https://svr-route-api.vercel.app`。Pages から `/api/plan` をプロキシ。token 必須、google_static のみ、computeRoutes 1 回 |
 | M4 計画 UI | 住所入力 + 地図クリック（開始/経由地/終点）。計画ルートと点を地図に描画 |

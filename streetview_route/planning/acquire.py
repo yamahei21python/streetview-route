@@ -409,7 +409,7 @@ def _write_manifest(
 
 
 def load_plan_json(path: str | Path) -> tuple[PlanResult, dict[str, Any]]:
-    """`scripts/plan.py` の計画 JSON を `PlanResult` に戻す（image_url 込み）。
+    """`apps/cli/plan.py` の計画 JSON を `PlanResult` に戻す（image_url 込み）。
 
     ok 点に `image_url` が無ければ `PlanFileError`。勝手に URL を組み直さない
     （provider の再計画・再課金を避ける）。

@@ -23,7 +23,9 @@ from streetview_route.apps.cli.shard import (  # noqa: E402
     yaw_url,
 )
 
-OUT = ROOT / "out" / "bench"
+from streetview_route.settings import Settings
+
+OUT = Settings.load().bench_dir()
 ROUTES = [
     ("yanaka", 35.72766, 139.76700, 35.71997, 139.76066, []),
     ("asakusa", 35.71480, 139.79670, 35.71000, 139.80100, []),
@@ -165,7 +167,7 @@ def main() -> int:
     gemini = os.environ["GEMINI_API_KEY"]
     os.environ["GEMINI_API_KEY"] = gemini
     plan_cli = load_plan_cli()
-    cfg = plan_cli.load_config(ROOT / "config.yaml")
+    cfg = plan_cli.load_config(Settings.load().config_path)
     OUT.mkdir(parents=True, exist_ok=True)
     summary = []
 
