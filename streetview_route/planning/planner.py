@@ -18,6 +18,7 @@ from typing import Protocol
 
 from streetview_route.domain.errors import ConfigError
 from streetview_route.domain.objective import ObjectiveWeights, score_samples
+from streetview_route.planning.session import PlanningSession
 from streetview_route.providers.base import ImageSource, PanoHit, ProviderError
 from streetview_route.domain.types import (
     DensityConfig,
@@ -192,7 +193,7 @@ class Planner:
             if cached is not None:
                 return cached
 
-        result = self._build_plan(
+        result = self._run_plan(
             origin,
             destination,
             intermediates,
@@ -208,7 +209,7 @@ class Planner:
             self._store.save_plan(key, result)
         return result
 
-    def _build_plan(
+    def _run_plan(
         self,
         origin: Place,
         destination: Place,
@@ -220,65 +221,105 @@ class Planner:
         *,
         probe_cache: bool,
     ) -> PlanResult:
-        # 1. ルート取得
+        """段階を明示して plan を作る（ルート→サンプル→probe→穴→仕上げ）。
+
+        各段は PlanningSession を受け取り、状態の持ち越しを 1 箇所に閉じ込める。
+        """
+        session = self._start_session(
+            origin,
+            destination,
+            intermediates,
+            travel_mode,
+            traffic_model,
+            density,
+            image_params,
+        )
+        self._probe_session(session, probe_cache)
+        self._recover_session(session, probe_cache)
+        return self._finish_session(session, travel_mode, traffic_model)
+
+    def _start_session(
+        self,
+        origin: Place,
+        destination: Place,
+        intermediates: Sequence[Place],
+        travel_mode: str,
+        traffic_model: str,
+        density: DensityConfig,
+        image_params: ImageParams,
+    ) -> PlanningSession:
+        """ルート取得と初期サンプル。probe はしない。"""
         route = self._routes.compute_route(
             origin, destination, intermediates, travel_mode, traffic_model
         )
-        self._route = route
-        self._hits = {}
-
-        # 2. 初期サンプル
+        self.reset_for_route(route)
         samples = list(self._sample_builder(route, density, self._geo))
         self._normalize(samples)
-
-        leg_ranges = self._leg_ranges(route)
-
-        # 3. 無料 metadata probe（store cache + 同一計画内 memo）
-        memo: dict[tuple[float, float, int, str], ProbeResult] = {}
-        self._probe_new(samples, image_params, memo, probe_cache)
-
-        # 5. 穴適応。穴のある leg だけ間隔を詰めて probe し直す。
-        samples, interval, covered, rounds_used = self._recover_holes(
-            samples,
+        return PlanningSession(
             route=route,
-            leg_ranges=leg_ranges,
             density=density,
             image_params=image_params,
-            memo=memo,
-            probe_cache=probe_cache,
+            samples=samples,
         )
 
-        # 5.5 それでも残った「パノラマが無い」穴は、ルート沿いの近傍点で代替する。
-        # 撮像点そのものは動かさない（画像が数10m先になる）。座標が離れすぎるものは穴のまま。
-        filled = self._fallback_holes(samples, image_params, memo, probe_cache)
+    def _probe_session(self, session: PlanningSession, probe_cache: bool) -> None:
+        """無料 metadata probe（store cache + 同一計画内 memo）。"""
+        self._probe_new(session.samples, session.image_params, session.memo, probe_cache)
 
-        # 6. pano_id 重複除去（沿い距離で最初の 1 個を残す）
-        duplicates = self._mark_duplicates(samples)
+    def _recover_session(self, session: PlanningSession, probe_cache: bool) -> None:
+        """穴の再サンプルと近傍 pano による補完。"""
+        leg_ranges = self._leg_ranges(session.route)
+        session.samples, session.interval_m, session.covered, session.rounds_used = (
+            self._recover_holes(
+                session.samples,
+                route=session.route,
+                leg_ranges=leg_ranges,
+                density=session.density,
+                image_params=session.image_params,
+                memo=session.memo,
+                probe_cache=probe_cache,
+            )
+        )
+        session.filled = self._fallback_holes(
+            session.samples,
+            session.image_params,
+            session.memo,
+            probe_cache,
+        )
 
-        # 7. 枚数見積り。ok だけが画像取得対象
-        estimated = sum(1 for s in samples if s.status == "ok")
-        holes = [s for s in samples if s.status == "hole"]
+    def _finish_session(
+        self,
+        session: PlanningSession,
+        travel_mode: str,
+        traffic_model: str,
+    ) -> PlanResult:
+        """重複除去・警告・予算予約・画像 URL。"""
+        duplicates = self._mark_duplicates(session.samples)
+        estimated = session.estimated_images
         warnings = self._build_warnings(
-            holes=holes,
+            holes=session.holes,
             duplicates=duplicates,
-            interval=interval,
-            density=density,
-            rounds_used=rounds_used,
+            interval=session.interval_m,
+            density=session.density,
+            rounds_used=session.rounds_used,
             estimated=estimated,
-            covered=covered,
+            covered=session.covered,
         )
         if self._budget_capped is not None and (
             # 枚数指定なら、目標枚数に届く上限は黙ってよい（実際に制限されない）
-            density.target_images == 0 or self._budget_capped[1] < density.target_images
+            session.density.target_images == 0
+            or self._budget_capped[1] < session.density.target_images
         ):
             before, after = self._budget_capped
             warnings.append(
                 f"予算残により撮像上限を {before} 枚から {after} 枚に制限した"
             )
-        if filled:
-            warnings.append(f"パノラマが無い穴 {filled} 箇所を近傍のパノラマで補完した")
+        if session.filled:
+            warnings.append(
+                f"パノラマが無い穴 {session.filled} 箇所を近傍のパノラマで補完した"
+            )
         if travel_mode != "DRIVE":
-            # B3: WALK では trafficModel を送らない。黙って無視せず警告に残す。
+            # B3: WALK では trafficModel を送らないが、要求値は警告に残す。
             warnings.append(
                 f"{travel_mode} では trafficModel は効かない。polyline は変わらない"
                 f"（要求値 {traffic_model}）"
@@ -288,15 +329,15 @@ class Planner:
         if estimated > 0:
             self._guard.check_and_raise("image", estimated)
 
-        self._attach_image_urls(samples)
+        self._attach_image_urls(session.samples)
 
         return PlanResult(
-            route=route,
-            samples=samples,
-            density=density,
-            rounds_used=rounds_used,
+            route=session.route,
+            samples=session.samples,
+            density=session.density,
+            rounds_used=session.rounds_used,
             estimated_images=estimated,
-            dropped=len(samples) - estimated,
+            dropped=len(session.samples) - estimated,
             warnings=warnings,
         )
 
