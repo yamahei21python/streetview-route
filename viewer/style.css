@@ -460,3 +460,17 @@ label:has(input:disabled) {
   gap: 8px;
   margin-top: 6px;
 }
+
+.planner-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+.planner-head h2 {
+  margin: 0;
+}
+.planner-head .density-mode {
+  margin: 0;
+}
