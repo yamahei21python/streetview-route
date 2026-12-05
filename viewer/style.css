@@ -348,3 +348,36 @@ button.ghost {
   margin-top: 4px;
   word-break: break-all;
 }
+
+/* 道幅バッジ（road_audit.json があるときだけ出る） */
+.width-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.width-label {
+  min-width: 40px;
+  color: #e8eaed;
+  font-weight: 600;
+}
+.width-bar {
+  display: inline-block;
+  height: 6px;
+  max-width: 90px;
+  background: linear-gradient(90deg, #8ab4f8, #81c995);
+  border-radius: 3px;
+}
+.width-warn {
+  color: #f28b82;
+  font-weight: 700;
+}
+.width-summary {
+  margin: 6px 0;
+  color: #e8eaed;
+  font-size: 12px;
+}
+.width-summary.warn {
+  color: #f28b82;
+}

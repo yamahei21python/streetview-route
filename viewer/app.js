@@ -19,6 +19,7 @@ const state = {
   lastEstimate: null,
   imageParams: null,
   run: null,
+  audit: null,
   acquired: [],
   ghStartedAt: null,
   ghEstimateSec: null,
@@ -43,8 +44,10 @@ const el = {
   acquireBox: document.getElementById("acquire-box"),
   acquire: document.getElementById("acquire"),
   acquireGh: document.getElementById("acquire-gh"),
+  acquireAudit: document.getElementById("acquire-audit"),
   acquireStatus: document.getElementById("acquire-status"),
   acquireResults: document.getElementById("acquire-results"),
+  acquireWidthSummary: document.getElementById("acquire-width-summary"),
   downloadZip: document.getElementById("download-zip"),
 };
 
@@ -340,6 +343,83 @@ function sampleBySeq(plan, seq) {
   });
 }
 
+const WIDTH_CAUTION_M = 4.0; // 2t(1.94m)+余裕。これ未満は目視確認。
+
+async function loadAudit(run) {
+  try {
+    const response = await fetch(
+      "/r2/runs/" + encodeURIComponent(run) + "/road_audit.json",
+      { cache: "no-store" }
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const map = {};
+    (payload.items || []).forEach(function (item) {
+      const width = item.width || {};
+      if (width.width_m == null) return;
+      map[item.seq] = {
+        width_m: Number(width.width_m),
+        raw_m: width.raw_width_m == null ? null : Number(width.raw_width_m),
+        confidence: width.confidence == null ? null : Number(width.confidence),
+      };
+    });
+    return map;
+  } catch (err) {
+    return null;
+  }
+}
+
+function widthRow(audit) {
+  const row = document.createElement("div");
+  row.className = "width-row";
+  const label = document.createElement("span");
+  label.className = "width-label";
+  label.textContent = audit.width_m.toFixed(1) + "m";
+  const bar = document.createElement("span");
+  bar.className = "width-bar";
+  bar.style.width = Math.max(6, Math.min(100, (audit.width_m / 10) * 100)) + "%";
+  bar.title = "推定幅（狭道は ±1.2m）";
+  row.appendChild(label);
+  row.appendChild(bar);
+  if (audit.width_m < WIDTH_CAUTION_M) {
+    const warn = document.createElement("span");
+    warn.className = "width-warn";
+    warn.textContent = "要目視";
+    row.appendChild(warn);
+  }
+  return row;
+}
+
+function updateWidthSummary() {
+  const box = el.acquireWidthSummary;
+  if (!box) return;
+  if (!state.audit) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  const values = Object.keys(state.audit).map(function (key) {
+    return state.audit[key].width_m;
+  });
+  if (!values.length) {
+    box.hidden = true;
+    return;
+  }
+  const narrow = values.filter(function (value) {
+    return value < WIDTH_CAUTION_M;
+  }).length;
+  const min = Math.min.apply(null, values);
+  box.hidden = false;
+  box.className = narrow ? "width-summary warn" : "width-summary";
+  box.textContent =
+    "推定幅 " +
+    min.toFixed(1) +
+    "〜" +
+    Math.max.apply(null, values).toFixed(1) +
+    "m" +
+    (narrow ? " ・ 4.0m 未満 " + narrow + " 枚（要目視確認）" : "");
+}
+
 function renderAcquired() {
   el.acquireResults.innerHTML = "";
   state.acquired.forEach(function (item) {
@@ -356,9 +436,117 @@ function renderAcquired() {
     link.download = name;
     link.textContent = "DL " + name;
     card.appendChild(link);
+    const audit = state.audit && state.audit[item.seq];
+    if (audit) {
+      card.appendChild(widthRow(audit));
+      card.dataset.width = String(audit.width_m);
+    }
     el.acquireResults.appendChild(card);
   });
   el.downloadZip.hidden = state.acquired.length === 0;
+}
+
+async function loadRun(run, note) {
+  const manifestResponse = await fetch(
+    "/r2/runs/" + encodeURIComponent(run) + "/manifest.json"
+  );
+  if (!manifestResponse.ok) throw new Error("manifest HTTP " + manifestResponse.status);
+  const manifest = await manifestResponse.json();
+  state.run = run;
+  state.acquired = (manifest.items || [])
+    .filter(function (item) {
+      return item.status === "saved" && item.r2_key;
+    })
+    .map(function (item) {
+      return {
+        seq: item.seq,
+        bytes: item.bytes,
+        r2_key: item.r2_key,
+        r2_url: item.r2_url,
+        pano_id: item.pano_id,
+        heading_deg: item.heading_deg,
+        lat: item.lat,
+        lng: item.lng,
+      };
+    });
+  state.audit = await loadAudit(run);
+  el.acquireBox.hidden = false;
+  renderAcquired();
+  updateWidthSummary();
+  el.acquireAudit.disabled = false;
+  el.acquireStatus.textContent =
+    note +
+    " " +
+    state.acquired.length +
+    " 枚（" +
+    run +
+    "）" +
+    (state.audit ? " ・ 道幅は推定 / 舵切りは目視確認" : "");
+}
+
+let auditTimer = null;
+
+function pollAudit(run) {
+  if (auditTimer) clearInterval(auditTimer);
+  const started = Date.now();
+  el.acquireAudit.disabled = true;
+  auditTimer = setInterval(async function () {
+    if (Date.now() - started > 20 * 60 * 1000) {
+      clearInterval(auditTimer);
+      auditTimer = null;
+      el.acquireAudit.disabled = false;
+      el.acquireStatus.textContent = "道幅の計算がタイムアウト（画像は表示済み）";
+      return;
+    }
+    const audit = await loadAudit(run);
+    if (!audit) return;
+    clearInterval(auditTimer);
+    auditTimer = null;
+    state.audit = audit;
+    renderAcquired();
+    updateWidthSummary();
+    el.acquireAudit.disabled = false;
+    el.acquireStatus.textContent =
+      "道幅を反映（" + Object.keys(audit).length + " 枚） ・ 舵切りは目視確認";
+  }, 10000);
+}
+
+async function acquireAudit() {
+  if (!state.run || !state.acquired.length) {
+    el.acquireStatus.textContent = "先に画像を取得してください";
+    return;
+  }
+  const items = state.acquired
+    .filter(function (item) {
+      return item.pano_id;
+    })
+    .map(function (item) {
+      return {
+        seq: item.seq,
+        pano_id: item.pano_id,
+        heading_deg: item.heading_deg || 0,
+        lat: item.lat,
+        lng: item.lng,
+      };
+    });
+  if (!items.length) {
+    el.acquireStatus.textContent = "pano_id が無く道幅を計算できません";
+    return;
+  }
+  try {
+    const response = await fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run: state.run, items: items }),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error("HTTP " + response.status + ": " + text.slice(0, 120));
+    }
+    pollAudit(state.run);
+  } catch (err) {
+    el.acquireStatus.textContent = "道幅の計算を開始できません: " + String(err.message || err);
+  }
 }
 
 async function publishManifest(plan, items) {
@@ -633,26 +821,7 @@ async function acquireViaGithub() {
         return;
       }
       try {
-        const manifestResponse = await fetch(
-          "/r2/runs/" + encodeURIComponent(state.run) + "/manifest.json"
-        );
-        if (!manifestResponse.ok) throw new Error("manifest HTTP " + manifestResponse.status);
-        const manifest = await manifestResponse.json();
-        state.acquired = (manifest.items || [])
-          .filter(function (item) {
-            return item.status === "saved" && item.r2_key;
-          })
-          .map(function (item) {
-            return {
-              seq: item.seq,
-              bytes: item.bytes,
-              r2_key: item.r2_key,
-              r2_url: item.r2_url,
-            };
-          });
-        renderAcquired();
-        el.acquireStatus.textContent =
-          "GitHub 完了 " + state.acquired.length + " 枚（" + state.run + "）";
+        await loadRun(state.run, "GitHub 完了");
       } catch (err) {
         el.acquireStatus.textContent = "結果取得失敗: " + String(err.message || err);
       }
@@ -737,6 +906,7 @@ el.pickDestination.addEventListener("click", function () {
 });
 el.acquire.addEventListener("click", acquireImages);
 el.acquireGh.addEventListener("click", acquireViaGithub);
+el.acquireAudit.addEventListener("click", acquireAudit);
 el.downloadZip.addEventListener("click", downloadZip);
 el.pickWaypoint.addEventListener("click", function () {
   if (el.waypointRows.children.length >= 5) {
@@ -750,3 +920,11 @@ el.pickWaypoint.addEventListener("click", function () {
 });
 
 initMap();
+
+// 既存の取得結果を開く（?run=gh-...）。道幅の audit も一緒に読む。
+const initialRun = new URLSearchParams(location.search).get("run");
+if (initialRun) {
+  loadRun(initialRun, "既存の取得結果").catch(function (err) {
+    el.acquireStatus.textContent = "結果取得失敗: " + String(err.message || err);
+  });
+}

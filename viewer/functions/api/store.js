@@ -65,5 +65,13 @@ export async function onRequestPost(context) {
     });
   }
 
+  if (body.kind === "audit" && body.audit && typeof body.audit === "object") {
+    const text = JSON.stringify(body.audit) + "\n";
+    await context.env.BUCKET.put(`runs/${run}/road_audit.json`, text, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    return json({ audit_url: `/r2/runs/${run}/road_audit.json` });
+  }
+
   return json({ detail: "kind が不正" }, 400);
 }

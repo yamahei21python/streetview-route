@@ -21,6 +21,7 @@ commands:
   road-cv         取得済み画像から道路幅・頭上障害物を推定
   road-calib      公表幅員（国土数値情報 N13）と突き合わせる
   road-verdict    車両寸法を当てて通行可否を出す
+  road-audit-run  GHA: 既存runの道幅を後追い計算してR2へ
   verify-apis     GCP API の診断
 """
 
@@ -40,6 +41,7 @@ def _load(command: str):
         "road-cv": "streetview_route.apps.cli.road_cv",
         "road-calib": "streetview_route.apps.cli.road_calib",
         "road-verdict": "streetview_route.apps.cli.road_verdict",
+        "road-audit-run": "streetview_route.apps.cli.road_audit_run",
         "verify-apis": "streetview_route.apps.cli.bench.verify_apis",
     }
     if command not in modules:
