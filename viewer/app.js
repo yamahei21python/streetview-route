@@ -102,7 +102,7 @@ function renderPickedPoints() {
       .addTo(state.pickLayer);
   }
 
-  add(el.origin, "#188038", "開始");
+  add(el.origin, "#188038", "0000");
   add(el.destination, "#d93025", "終点");
   Array.from(el.waypointRows.querySelectorAll("input")).forEach(function (input, i) {
     add(input, "#1a73e8", "経由 " + (i + 1));
@@ -309,6 +309,8 @@ function renderPlanResult(plan, estimate) {
 function drawPlan(plan) {
   if (!window.L || !state.map || !state.planLayer) return;
   state.planLayer.clearLayers();
+  // 計画後は撮像点ラベル（0000...）に統一する。ピンの「開始/終点」は消す。
+  if (state.pickLayer) state.pickLayer.clearLayers();
 
   const legs = (plan.route && plan.route.legs) || [];
   let latlngs = [];
@@ -323,21 +325,28 @@ function drawPlan(plan) {
     );
   }
 
-  (plan.samples || []).forEach(function (sample) {
-    if (sample.lat === null || sample.lng === null) return;
+  const samples = (plan.samples || []).filter(function (sample) {
+    return sample.lat !== null && sample.lng !== null;
+  });
+  samples.forEach(function (sample, position) {
     const color =
       sample.status === "ok"
         ? "#188038"
         : sample.status === "hole"
         ? "#d93025"
         : "#9aa0a6";
+    const label = String(sample.seq).padStart(4, "0");
+    const isEdge = position === 0 || position === samples.length - 1;
     L.circleMarker([sample.lat, sample.lng], {
       radius: 5,
       color: color,
       fillColor: color,
       fillOpacity: 0.85,
     })
-      .bindTooltip("seq=" + sample.seq + " / " + sample.status)
+      .bindTooltip(label + " / " + sample.status, {
+        permanent: isEdge,
+        direction: "top",
+      })
       .addTo(state.planLayer);
   });
 
