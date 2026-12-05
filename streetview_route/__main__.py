@@ -20,6 +20,7 @@ commands:
   bench-compare   heading の版間差（読み取り専用）
   road-cv         取得済み画像から道路幅・頭上障害物を推定
   road-calib      公表幅員（国土数値情報 N13）と突き合わせる
+  road-verdict    車両寸法を当てて通行可否を出す
   verify-apis     GCP API の診断
 """
 
@@ -38,6 +39,7 @@ def _load(command: str):
         "bench-compare": "streetview_route.apps.cli.bench.compare",
         "road-cv": "streetview_route.apps.cli.road_cv",
         "road-calib": "streetview_route.apps.cli.road_calib",
+        "road-verdict": "streetview_route.apps.cli.road_verdict",
         "verify-apis": "streetview_route.apps.cli.bench.verify_apis",
     }
     if command not in modules:
