@@ -1,12 +1,5 @@
 // 道幅の後追い計算を GitHub Actions で起動する（Basic Auth 内側）。
-function json(payload, status) {
-  return new Response(JSON.stringify(payload), {
-    status: status || 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
-
-const RUN_RE = /^gh-[A-Za-z0-9._-]+$/;
+import { RUN_RE, dispatchWorkflow, json } from "../_lib/github.js";
 
 export async function onRequestPost(context) {
   const token = context.env.GITHUB_TOKEN;
@@ -40,23 +33,10 @@ export async function onRequestPost(context) {
     return json({ detail: "pano_id が無い item がある" }, 400);
   }
 
-  const response = await fetch(
-    `https://api.github.com/repos/${repo}/actions/workflows/road_audit.yml/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-        "User-Agent": "streetview-route",
-      },
-      body: JSON.stringify({
-        ref: "main",
-        inputs: { run_id: run, items: JSON.stringify(slim) },
-      }),
-    }
-  );
+  const response = await dispatchWorkflow(token, repo, "road_audit.yml", {
+    run_id: run,
+    items: JSON.stringify(slim),
+  });
   if (response.status !== 204) {
     const text = await response.text();
     return json(

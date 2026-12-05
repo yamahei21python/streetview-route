@@ -1,10 +1,5 @@
 // GitHub Actions の workflow_dispatch を起動する（Basic Auth 内側）。
-function json(payload, status) {
-  return new Response(JSON.stringify(payload), {
-    status: status || 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
+import { dispatchWorkflow, json } from "../_lib/github.js";
 
 export async function onRequestPost(context) {
   const token = context.env.GITHUB_TOKEN;
@@ -44,28 +39,12 @@ export async function onRequestPost(context) {
       };
     });
 
-  const response = await fetch(
-    `https://api.github.com/repos/${repo}/actions/workflows/google_web_probe.yml/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-        "User-Agent": "streetview-route",
-      },
-      body: JSON.stringify({
-        ref: "main",
-        inputs: {
-          run_id: runId,
-          job: JSON.stringify(job),
-          shards: JSON.stringify(shards),
-          shard_count: String(shardCount),
-        },
-      }),
-    }
-  );
+  const response = await dispatchWorkflow(token, repo, "google_web_probe.yml", {
+    run_id: runId,
+    job: JSON.stringify(job),
+    shards: JSON.stringify(shards),
+    shard_count: String(shardCount),
+  });
   if (response.status !== 204) {
     const text = await response.text();
     return json(
@@ -76,23 +55,10 @@ export async function onRequestPost(context) {
   // 画像と並列に道幅も回す（pano_id は見積時点で確定している）。
   let auditStarted = false;
   if (withAudit && auditItems.length) {
-    const auditResponse = await fetch(
-      `https://api.github.com/repos/${repo}/actions/workflows/road_audit.yml/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "Content-Type": "application/json",
-          "User-Agent": "streetview-route",
-        },
-        body: JSON.stringify({
-          ref: "main",
-          inputs: { run_id: runId, items: JSON.stringify(auditItems) },
-        }),
-      }
-    );
+    const auditResponse = await dispatchWorkflow(token, repo, "road_audit.yml", {
+      run_id: runId,
+      items: JSON.stringify(auditItems),
+    });
     auditStarted = auditResponse.status === 204;
     if (!auditStarted) {
       console.error("audit dispatch failed", auditResponse.status, await auditResponse.text());

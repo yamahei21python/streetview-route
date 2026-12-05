@@ -1,12 +1,5 @@
 // 実行中/待機中の GitHub Actions を中止する（画像取得と audit の両方）。
-function json(payload, status) {
-  return new Response(JSON.stringify(payload), {
-    status: status || 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
-
-const RUN_RE = /^gh-[A-Za-z0-9._-]+$/;
+import { RUN_RE, cancelRun, json, listRuns } from "../_lib/github.js";
 
 export async function onRequestPost(context) {
   const token = context.env.GITHUB_TOKEN;
@@ -24,17 +17,7 @@ export async function onRequestPost(context) {
     return json({ detail: "run が不正" }, 400);
   }
 
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "Content-Type": "application/json",
-    "User-Agent": "streetview-route",
-  };
-  const listResponse = await fetch(
-    `https://api.github.com/repos/${repo}/actions/runs?event=workflow_dispatch&per_page=50`,
-    { headers }
-  );
+  const listResponse = await listRuns(token, repo, 50);
   if (!listResponse.ok) {
     return json({ detail: `GitHub API HTTP ${listResponse.status}` }, 502);
   }
@@ -49,10 +32,7 @@ export async function onRequestPost(context) {
   const cancelled = [];
   const failed = [];
   for (const row of targets) {
-    const response = await fetch(
-      `https://api.github.com/repos/${repo}/actions/runs/${row.id}/cancel`,
-      { method: "POST", headers }
-    );
+    const response = await cancelRun(token, repo, row.id);
     if (response.status === 202 || response.status === 204 || response.ok) {
       cancelled.push(row.id);
     } else {
