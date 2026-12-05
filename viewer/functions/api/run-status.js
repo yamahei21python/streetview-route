@@ -14,7 +14,7 @@ export async function onRequestGet(context) {
   if (!id || !/^gh-[A-Za-z0-9._-]+$/.test(id)) return json({ detail: "id が不正" }, 400);
 
   const response = await fetch(
-    `https://api.github.com/repos/${repo}/actions/runs?event=workflow_dispatch&per_page=30`,
+    `https://api.github.com/repos/${repo}/actions/runs?event=workflow_dispatch&per_page=50`,
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -26,8 +26,13 @@ export async function onRequestGet(context) {
   );
   if (!response.ok) return json({ detail: `GitHub API HTTP ${response.status}` }, 502);
   const data = await response.json();
+  // 道幅(audit)と画像取得は同じ run_id を持つ。workflow 名で必ず絞る。
   const run = (data.workflow_runs || []).find(
-    (row) => typeof row.display_title === "string" && row.display_title.includes(id)
+    (row) =>
+      typeof row.display_title === "string" &&
+      row.display_title.includes(id) &&
+      typeof row.path === "string" &&
+      row.path.endsWith("google_web_probe.yml")
   );
   if (!run) return json({ status: "queued", conclusion: null, run_id: id });
   return json({

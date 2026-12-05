@@ -455,10 +455,21 @@ function renderAcquired() {
 }
 
 async function loadRun(run, note) {
-  const manifestResponse = await fetch(
-    "/r2/runs/" + encodeURIComponent(run) + "/manifest.json"
-  );
-  if (!manifestResponse.ok) throw new Error("manifest HTTP " + manifestResponse.status);
+  let manifestResponse = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    manifestResponse = await fetch(
+      "/r2/runs/" + encodeURIComponent(run) + "/manifest.json",
+      { cache: "no-store" }
+    );
+    if (manifestResponse.ok) break;
+    if (manifestResponse.status !== 404) break;
+    await new Promise(function (resolve) {
+      setTimeout(resolve, 2000);
+    });
+  }
+  if (!manifestResponse || !manifestResponse.ok) {
+    throw new Error("manifest HTTP " + (manifestResponse ? manifestResponse.status : "?"));
+  }
   const manifest = await manifestResponse.json();
   state.run = run;
   state.acquired = (manifest.items || [])
@@ -485,14 +496,7 @@ async function loadRun(run, note) {
   renderAcquired();
   updateWidthSummary();
   state.auditStarted = false;
-  el.acquireStatus.textContent =
-    note +
-    " " +
-    state.acquired.length +
-    " 枚（" +
-    run +
-    "）" +
-    (state.audit ? " ・ 道幅は推定 / 舵切りは目視確認" : "");
+  el.acquireStatus.textContent = "";
   if (state.auditStarted && auditWanted() && !state.audit) {
     pollAudit(state.run);
   } else {
