@@ -395,3 +395,28 @@ button:disabled {
   align-items: center;
   gap: 8px;
 }
+
+/* 計画/取得/ZIP は同じ大きさの箱に揃える */
+.action-row button {
+  flex: 0 0 320px;
+  width: 320px;
+  height: 40px;
+  box-sizing: border-box;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.action-row #acquire-status {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
+/* 指定方法で使わない入力はグレーアウト */
+input:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  color: #9aa0a6;
+}
+label:has(input:disabled) {
+  opacity: 0.55;
+}
