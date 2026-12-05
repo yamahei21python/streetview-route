@@ -20,6 +20,7 @@ const state = {
   imageParams: null,
   run: null,
   audit: null,
+  auditStarted: false,
   acquired: [],
   ghStartedAt: null,
   ghEstimateSec: null,
@@ -44,7 +45,7 @@ const el = {
   acquireBox: document.getElementById("acquire-box"),
   acquire: document.getElementById("acquire"),
   acquireGh: document.getElementById("acquire-gh"),
-  acquireAudit: document.getElementById("acquire-audit"),
+  auditAuto: document.getElementById("audit-auto"),
   acquireStatus: document.getElementById("acquire-status"),
   acquireResults: document.getElementById("acquire-results"),
   acquireWidthSummary: document.getElementById("acquire-width-summary"),
@@ -473,7 +474,7 @@ async function loadRun(run, note) {
   el.acquireBox.hidden = false;
   renderAcquired();
   updateWidthSummary();
-  el.acquireAudit.disabled = false;
+  state.auditStarted = false;
   el.acquireStatus.textContent =
     note +
     " " +
@@ -482,20 +483,32 @@ async function loadRun(run, note) {
     run +
     "）" +
     (state.audit ? " ・ 道幅は推定 / 舵切りは目視確認" : "");
+  startAuditIfNeeded();
 }
 
 let auditTimer = null;
 
+function auditWanted() {
+  return !!(el.auditAuto && el.auditAuto.checked);
+}
+
+function startAuditIfNeeded() {
+  if (!state.run || !state.acquired.length) return;
+  if (state.audit || state.auditStarted) return;
+  if (!auditWanted()) return;
+  acquireAudit();
+}
+
 function pollAudit(run) {
   if (auditTimer) clearInterval(auditTimer);
   const started = Date.now();
-  el.acquireAudit.disabled = true;
+  if (el.auditAuto) el.auditAuto.disabled = true;
   el.acquireStatus.textContent = "道幅を計算中（後追い・数分）…";
   auditTimer = setInterval(async function () {
     if (Date.now() - started > 20 * 60 * 1000) {
       clearInterval(auditTimer);
       auditTimer = null;
-      el.acquireAudit.disabled = false;
+      if (el.auditAuto) el.auditAuto.disabled = false;
       el.acquireStatus.textContent = "道幅の計算がタイムアウト（画像は表示済み）";
       return;
     }
@@ -506,7 +519,7 @@ function pollAudit(run) {
     state.audit = audit;
     renderAcquired();
     updateWidthSummary();
-    el.acquireAudit.disabled = false;
+    if (el.auditAuto) el.auditAuto.disabled = false;
     el.acquireStatus.textContent =
       "道幅を反映（" + Object.keys(audit).length + " 枚） ・ 舵切りは目視確認";
   }, 10000);
@@ -534,6 +547,7 @@ async function acquireAudit() {
     el.acquireStatus.textContent = "pano_id が無く道幅を計算できません";
     return;
   }
+  state.auditStarted = true;
   try {
     const response = await fetch("/api/audit", {
       method: "POST",
@@ -546,6 +560,7 @@ async function acquireAudit() {
     }
     pollAudit(state.run);
   } catch (err) {
+    state.auditStarted = false;
     el.acquireStatus.textContent = "道幅の計算を開始できません: " + String(err.message || err);
   }
 }
@@ -907,7 +922,10 @@ el.pickDestination.addEventListener("click", function () {
 });
 el.acquire.addEventListener("click", acquireImages);
 el.acquireGh.addEventListener("click", acquireViaGithub);
-el.acquireAudit.addEventListener("click", acquireAudit);
+el.auditAuto.addEventListener("change", function () {
+  localStorage.setItem("auditAuto", el.auditAuto.checked ? "1" : "0");
+  startAuditIfNeeded();
+});
 el.downloadZip.addEventListener("click", downloadZip);
 el.pickWaypoint.addEventListener("click", function () {
   if (el.waypointRows.children.length >= 5) {
@@ -921,6 +939,9 @@ el.pickWaypoint.addEventListener("click", function () {
 });
 
 initMap();
+
+// チェック状態を復元（既定オフ）
+el.auditAuto.checked = localStorage.getItem("auditAuto") === "1";
 
 // 既存の取得結果を開く（?run=gh-...）。道幅の audit も一緒に読む。
 const initialRun = new URLSearchParams(location.search).get("run");
