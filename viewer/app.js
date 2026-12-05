@@ -29,7 +29,14 @@ import {
   updatePlanAvailability,
   updateWidthSummary,
 } from "./app/render.js";
-import { armPick, drawPlan, initMap } from "./app/map.js";
+import { armPick, initMap } from "./app/map.js";
+import {
+  currentDensityMode,
+  planRequestBody,
+  submitPlan,
+  syncDensityInputs,
+  waypointValues,
+} from "./app/plan.js";
 import { state } from "./app/state.js";
 
 "use strict";
@@ -64,28 +71,13 @@ const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
 
 
 
-function waypointValues() {
-  return Array.from(el.waypointRows.querySelectorAll("input"))
-    .map(function (input) {
-      return parsePlace(input.value);
-    })
-    .filter(Boolean);
-}
+
 
 // ---------------------------------------------------------------- 指定方法
 
-function currentDensityMode() {
-  const checked = el.densityMode.find(function (input) {
-    return input.checked;
-  });
-  return checked ? checked.value : "count";
-}
 
-function syncDensityInputs() {
-  const countMode = currentDensityMode() === "count";
-  el.targetImages.disabled = !countMode;
-  el.intervalM.disabled = countMode;
-}
+
+
 
 // ---------------------------------------------------------------- 計画
 
@@ -380,18 +372,7 @@ async function downloadZip() {
   el.acquireStatus.textContent = "ZIP ダウンロード完了（" + done + " 枚）";
 }
 
-function planRequestBody() {
-  return {
-    origin: parsePlace(el.origin.value),
-    destination: parsePlace(el.destination.value),
-    waypoints: waypointValues(),
-    mode: el.mode.value,
-    provider: "google_static",
-    density_mode: currentDensityMode(),
-    target_images: Number(el.targetImages.value) || 20,
-    interval_m: Number(el.intervalM.value) || 100,
-  };
-}
+
 
 function renderAcquireCountdown() {
   if (!state.ghStartedAt) return;
@@ -530,45 +511,6 @@ async function cancelAcquire() {
     el.acquireStatus.textContent = "中止できません: " + String(err.message || err);
   } finally {
     el.acquireCancel.disabled = false;
-  }
-}
-
-async function submitPlan() {
-  el.planError.hidden = true;
-  el.planResult.hidden = true;
-
-  const origin = parsePlace(el.origin.value);
-  const destination = parsePlace(el.destination.value);
-  if (!origin || !destination) {
-    el.planError.textContent = "開始と終点を入れてください（住所 or 緯度,経度）";
-    el.planError.hidden = false;
-    return;
-  }
-
-  const body = {
-    origin: origin,
-    destination: destination,
-    waypoints: waypointValues(),
-    mode: el.mode.value,
-    provider: "google_static",
-    density_mode: currentDensityMode(),
-    target_images: Number(el.targetImages.value) || 20,
-    interval_m: Number(el.intervalM.value) || 100,
-  };
-
-  el.planButton.disabled = true;
-  el.planButton.textContent = "計画中…";
-  try {
-    const data = await postPlan(body);
-    state.imageParams = data.image_params || null;
-    renderPlanResult(data.plan, data.estimate);
-    drawPlan(data.plan);
-  } catch (err) {
-    el.planError.textContent = String(err.message || err);
-    el.planError.hidden = false;
-  } finally {
-    el.planButton.textContent = "計画";
-    updatePlanAvailability();
   }
 }
 
