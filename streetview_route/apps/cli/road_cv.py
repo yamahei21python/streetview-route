@@ -23,6 +23,11 @@ from streetview_route.jobs.road_cv import (
 from streetview_route.providers.overpass import RoadWay, fetch_ways, route_bbox
 from streetview_route.providers.pano_tiles import fetch_equirect
 
+# 狭い道は白線が無く、側溝・路肩まで拾って約1.8m過大になる（N13校正, 12点）。
+# 広い道は外側線で止まるので補正しない。
+NARROW_BIAS_M = 1.8
+NARROW_BIAS_BELOW_M = 6.0
+
 CLASS_LABEL = {
     "narrow": "狭(〜3.5)",
     "one_lane": "1車線(3.5-5.5)",
@@ -142,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-lines", action="store_true", help="白線方式を使わない")
     parser.add_argument("--no-osm", action="store_true", help="Overpass を使わない")
     parser.add_argument("--no-vlm", action="store_true", help="Gemini 判定を使わない")
+    parser.add_argument(
+        "--narrow-bias",
+        type=float,
+        default=NARROW_BIAS_M,
+        help="6m未満から引く補正量（0で無効）",
+    )
     parser.add_argument("--pano", action="store_true", help="パノラマを stitch し nadir 幅も測る")
     parser.add_argument("--pano-zoom", type=int, default=3)
     parser.add_argument("--pano-fov", type=float, default=140.0)
@@ -210,6 +221,16 @@ def main(argv: list[str] | None = None) -> int:
             geometry_width = result["width"].get("width_m")
         if vlm is not None:
             result["width"] = road_vlm.fuse(result["width"], vlm)
+        raw_width = result["width"].get("width_m")
+        if (
+            args.narrow_bias > 0
+            and raw_width is not None
+            and raw_width < NARROW_BIAS_BELOW_M
+        ):
+            corrected = max(0.5, float(raw_width) - args.narrow_bias)
+            result["width"]["raw_width_m"] = raw_width
+            result["width"]["width_m"] = round(corrected, 2)
+            result["width"]["bias_correction_m"] = round(raw_width - corrected, 2)
         bev = result["bev"]
         seq = int(item.get("seq", len(records)))
         record = {

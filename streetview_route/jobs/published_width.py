@@ -46,8 +46,13 @@ class PublishedRoad:
         return (low + min(high, 16.0)) / 2.0
 
 
-def load_n13(path: Path) -> list[PublishedRoad]:
-    """N13 の GeoJSON を読む。properties の N13_006 が幅員区分。"""
+def load_n13(
+    path: Path, *, bbox: tuple[float, float, float, float] | None = None
+) -> list[PublishedRoad]:
+    """N13 の GeoJSON を読む。properties の N13_006 が幅員区分。
+
+    bbox=(south, west, north, east) を渡すと、範囲外のリンクを捨てて高速化する。
+    """
     payload = json.loads(path.read_text(encoding="utf-8"))
     roads: list[PublishedRoad] = []
     for feature in payload.get("features", []):
@@ -58,6 +63,18 @@ def load_n13(path: Path) -> list[PublishedRoad]:
         except (TypeError, ValueError):
             continue
         geometry = feature.get("geometry") or {}
+        if bbox is not None:
+            south, west, north, east = bbox
+            raw = geometry.get("coordinates") or []
+            first = None
+            if geometry.get("type") == "LineString" and raw:
+                first = raw[0]
+            elif geometry.get("type") == "MultiLineString" and raw and raw[0]:
+                first = raw[0][0]
+            if not first or not (
+                south <= float(first[1]) <= north and west <= float(first[0]) <= east
+            ):
+                continue
         geometry_type = geometry.get("type")
         coordinates = geometry.get("coordinates") or []
         lines: list[list] = []
@@ -145,6 +162,7 @@ def compare(
     roads: list[PublishedRoad],
     *,
     max_distance_m: float = 20.0,
+    only_classes: set[int] | None = None,
 ) -> dict:
     """撮像点ごとに、こちらの幅と公表幅員区分を並べる。"""
     pairs: list[dict] = []
@@ -160,6 +178,18 @@ def compare(
         )
         if road is None:
             pairs.append({"seq": seq, "published_class": None, "distance_m": round(distance, 1)})
+            continue
+        if only_classes is not None and road.width_class not in only_classes:
+            pairs.append(
+                {
+                    "seq": seq,
+                    "published_class": road.width_class,
+                    "published_label": WIDTH_CLASS_LABEL.get(road.width_class),
+                    "estimate_m": record.get("width_m"),
+                    "distance_m": round(distance, 1),
+                    "excluded": True,
+                }
+            )
             continue
         estimate = record.get("width_m")
         estimated_class = width_to_class(estimate)

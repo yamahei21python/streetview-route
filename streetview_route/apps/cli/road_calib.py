@@ -19,7 +19,7 @@ from streetview_route.jobs.published_width import (
 )
 
 
-def _load_geojson(path: Path) -> list:
+def _load_geojson(path: Path, *, bbox=None) -> list:
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive:
             members = [name for name in archive.namelist() if name.lower().endswith(".geojson")]
@@ -29,10 +29,10 @@ def _load_geojson(path: Path) -> list:
                 temp = path.with_suffix(".tmp_geojson")
                 temp.write_bytes(handle.read())
         try:
-            return load_n13(temp)
+            return load_n13(temp, bbox=bbox)
         finally:
             temp.unlink(missing_ok=True)
-    return load_n13(path)
+    return load_n13(path, bbox=bbox)
 
 
 def _records(payload: dict) -> list[dict]:
@@ -40,6 +40,8 @@ def _records(payload: dict) -> list[dict]:
     records = []
     for item in items:
         estimate = item.get("width_m")
+        if estimate is None and isinstance(item.get("width"), dict):
+            estimate = item["width"].get("width_m")
         if estimate is None:
             estimate = item.get("image_width_m")
         records.append(
@@ -59,12 +61,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--results", required=True, help="road_cv.json")
     parser.add_argument("--out", default="", help="比較 JSON の出力先")
     parser.add_argument("--max-distance", type=float, default=20.0)
+    parser.add_argument("--classes", default="", help="評価する幅員区分（例 1,2）")
     args = parser.parse_args(argv)
 
-    roads = _load_geojson(Path(args.geojson))
     payload = json.loads(Path(args.results).read_text(encoding="utf-8"))
     records = _records(payload)
-    result = compare(records, roads, max_distance_m=args.max_distance)
+    points = [
+        (float(r["lat"]), float(r["lng"]))
+        for r in records
+        if r.get("lat") is not None and r.get("lng") is not None
+    ]
+    bbox = None
+    path_obj = Path(args.geojson)
+    if points:
+        pad = 0.01
+        bbox = (
+            min(p[0] for p in points) - pad,
+            min(p[1] for p in points) - pad,
+            max(p[0] for p in points) + pad,
+            max(p[1] for p in points) + pad,
+        )
+    roads = _load_geojson(path_obj, bbox=bbox)
+    only = {int(v) for v in args.classes.split(",") if v.strip()} or None
+    result = compare(
+        records, roads, max_distance_m=args.max_distance, only_classes=only
+    )
 
     print(f"{'seq':>4} {'est_m':>6} {'est_class':>14} {'published':>12} {'dist':>5} ok")
     for pair in result["pairs"]:

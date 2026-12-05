@@ -135,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--east", type=float, default=139.400)
     parser.add_argument("--classes", default="1,2")
     parser.add_argument("--waypoints", type=int, default=5)
+    parser.add_argument("--target-km", type=float, default=3.0, help="切り出す区間長")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -165,17 +166,34 @@ def main(argv: list[str] | None = None) -> int:
         path.append(previous[path[-1]])
     path.reverse()
 
-    step = max(1, len(path) // (args.waypoints + 1))
+    # 直径が長すぎるので、中央から target_km を切り出す。
+    cumulative = [0.0]
+    for a, b in zip(path, path[1:]):
+        cumulative.append(cumulative[-1] + meters(coords[a], coords[b]))
+    total = cumulative[-1]
+    target = min(args.target_km * 1000.0, total)
+    mid = total / 2.0
+    start_index = 0
+    while start_index + 1 < len(cumulative) and cumulative[start_index + 1] < mid - target / 2:
+        start_index += 1
+    end_index = start_index
+    while end_index + 1 < len(cumulative) and cumulative[end_index + 1] < cumulative[start_index] + target:
+        end_index += 1
+    segment = path[start_index : end_index + 1]
+    print(f"segment {cumulative[end_index] - cumulative[start_index]:.2f} km / {len(segment)} nodes")
+
+    step = max(1, len(segment) // (args.waypoints + 1))
     waypoints = [
         {"lat": coords[node][0], "lng": coords[node][1]}
-        for node in path[step::step][: args.waypoints]
+        for node in segment[step::step][: args.waypoints]
     ]
     payload = {
-        "origin": {"lat": coords[far][0], "lng": coords[far][1]},
-        "destination": {"lat": coords[far2][0], "lng": coords[far2][1]},
+        "origin": {"lat": coords[segment[0]][0], "lng": coords[segment[0]][1]},
+        "destination": {"lat": coords[segment[-1]][0], "lng": coords[segment[-1]][1]},
         "waypoints": waypoints,
         "diameter_km": round(diameter / 1000, 2),
-        "nodes": len(path),
+        "segment_km": round((cumulative[end_index] - cumulative[start_index]) / 1000, 2),
+        "nodes": len(segment),
         "classes": sorted(classes),
     }
     print(json.dumps(payload, ensure_ascii=False, indent=1))
