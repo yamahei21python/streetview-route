@@ -136,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--classes", default="1,2")
     parser.add_argument("--waypoints", type=int, default=5)
     parser.add_argument("--target-km", type=float, default=3.0, help="切り出す区間長")
+    parser.add_argument("--center-ratio", type=float, default=0.5, help="直径上の位置 0..1")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -172,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         cumulative.append(cumulative[-1] + meters(coords[a], coords[b]))
     total = cumulative[-1]
     target = min(args.target_km * 1000.0, total)
-    mid = total / 2.0
+    mid = total * min(0.95, max(0.05, args.center_ratio))
     start_index = 0
     while start_index + 1 < len(cumulative) and cumulative[start_index + 1] < mid - target / 2:
         start_index += 1

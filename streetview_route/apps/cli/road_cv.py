@@ -23,8 +23,9 @@ from streetview_route.jobs.road_cv import (
 from streetview_route.providers.overpass import RoadWay, fetch_ways, route_bbox
 from streetview_route.providers.pano_tiles import fetch_equirect
 
-# 狭い道は白線が無く、側溝・路肩まで拾って約1.8m過大になる（N13校正, 12点）。
-# 広い道は外側線で止まるので補正しない。
+# 狭い道は白線が無く、側溝・路肩まで拾って約1.8m過大になる。
+# N13 校正（狭道3本・41点）: 補正なし 級一致34% → 1.8m補正で 76%、±1級 98%、MAE 1.16m。
+# 広い道は外側線で止まるので補正しない（class 3 は 8/8 一致）。
 NARROW_BIAS_M = 1.8
 NARROW_BIAS_BELOW_M = 6.0
 
