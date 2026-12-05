@@ -474,3 +474,21 @@ label:has(input:disabled) {
 .planner-head .density-mode {
   margin: 0;
 }
+
+.acquire-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 20px;
+}
+button.danger {
+  padding: 4px 12px;
+  font-size: 12px;
+  background: #b3261e;
+  border-color: #b3261e;
+  color: #fff;
+}
+button.danger:hover {
+  background: #d93025;
+  border-color: #d93025;
+}

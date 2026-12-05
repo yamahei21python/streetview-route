@@ -22,6 +22,7 @@ const state = {
   audit: null,
   auditStarted: false,
   acquireComplete: false,
+  busy: false,
   acquired: [],
   ghStartedAt: null,
   ghEstimateSec: null,
@@ -48,6 +49,7 @@ const el = {
   acquireGh: document.getElementById("acquire-gh"),
   auditAuto: document.getElementById("audit-auto"),
   acquireStatus: document.getElementById("acquire-status"),
+  acquireCancel: document.getElementById("acquire-cancel"),
   acquireResults: document.getElementById("acquire-results"),
   acquireWidthSummary: document.getElementById("acquire-width-summary"),
   downloadZip: document.getElementById("download-zip"),
@@ -391,7 +393,7 @@ function updatePlanAvailability() {
   const ready =
     el.origin.value.trim().length > 0 && el.destination.value.trim().length > 0;
   if (!el.planButton.textContent.includes("計画中")) {
-    el.planButton.disabled = !ready;
+    el.planButton.disabled = !ready || state.busy;
   }
 }
 
@@ -799,6 +801,9 @@ async function acquireViaGithub() {
   }
   el.acquire.disabled = true;
   el.acquireGh.disabled = true;
+  state.busy = true;
+  updatePlanAvailability();
+  el.acquireCancel.hidden = false;
   el.acquireStatus.textContent = "GitHub Actions を起動中…";
 
   const okCount = (plan.samples || []).filter(function (s) {
@@ -840,6 +845,9 @@ async function acquireViaGithub() {
     el.acquireStatus.textContent = "起動失敗: " + String(err.message || err);
     el.acquire.disabled = false;
     el.acquireGh.disabled = false;
+    state.busy = false;
+    el.acquireCancel.hidden = true;
+    updatePlanAvailability();
     return;
   }
 
@@ -880,9 +888,14 @@ async function acquireViaGithub() {
       clearInterval(ticker);
       if (status.conclusion !== "success") {
         el.acquireStatus.textContent =
-          "GitHub Actions 失敗（" + (status.html_url || "ログを確認") + "）";
+          status.conclusion === "cancelled"
+            ? "中止しました"
+            : "GitHub Actions 失敗（" + (status.html_url || "ログを確認") + "）";
         el.acquire.disabled = false;
         el.acquireGh.disabled = false;
+        state.busy = false;
+        el.acquireCancel.hidden = true;
+        updatePlanAvailability();
         return;
       }
       try {
@@ -892,6 +905,9 @@ async function acquireViaGithub() {
       }
       el.acquire.disabled = false;
       el.acquireGh.disabled = false;
+      state.busy = false;
+      el.acquireCancel.hidden = true;
+      updatePlanAvailability();
       return;
     }
   }
@@ -899,6 +915,39 @@ async function acquireViaGithub() {
   el.acquireStatus.textContent = "タイムアウト（" + state.run + "）";
   el.acquire.disabled = false;
   el.acquireGh.disabled = false;
+  state.busy = false;
+  el.acquireCancel.hidden = true;
+  updatePlanAvailability();
+}
+
+async function cancelAcquire() {
+  if (!state.run) return;
+  el.acquireCancel.disabled = true;
+  el.acquireStatus.textContent = "中止しています…";
+  try {
+    const response = await fetch("/api/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run: state.run }),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error("HTTP " + response.status + ": " + text.slice(0, 120));
+    }
+    // queued 中はキャンセルが無視されることがある。開始後に一度だけ再送する。
+    setTimeout(function () {
+      if (!state.busy) return;
+      fetch("/api/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run: state.run }),
+      }).catch(function () {});
+    }, 8000);
+  } catch (err) {
+    el.acquireStatus.textContent = "中止できません: " + String(err.message || err);
+  } finally {
+    el.acquireCancel.disabled = false;
+  }
 }
 
 async function submitPlan() {
@@ -982,6 +1031,7 @@ el.auditAuto.addEventListener("click", function () {
   if (next) startAuditIfNeeded();
 });
 el.downloadZip.addEventListener("click", downloadZip);
+el.acquireCancel.addEventListener("click", cancelAcquire);
 el.pickWaypoint.addEventListener("click", function () {
   if (el.waypointRows.children.length >= 5) {
     el.pickHint.textContent = "経由地は最大 5 件";

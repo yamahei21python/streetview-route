@@ -64,7 +64,10 @@
     <button id="acquire-gh" type="button" disabled>画像取得</button>
     <button id="download-zip" type="button" disabled>一括DL</button>
   </div>
-  <p id="acquire-status" class="hint"></p>
+  <div class="acquire-status-row">
+    <p id="acquire-status" class="hint"></p>
+    <button id="acquire-cancel" type="button" class="danger" hidden>中止</button>
+  </div>
   <p id="plan-error" class="error" hidden></p>
   <div id="plan-result" class="plan-result" hidden></div>
 
