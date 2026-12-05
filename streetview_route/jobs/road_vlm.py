@@ -14,6 +14,7 @@ import httpx
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"
+DEFAULT_TIMEOUT_S = 90.0
 
 # 車道幅の級（m）。路肩は含めない。
 CLASS_RANGE: dict[str, tuple[float, float]] = {
@@ -23,6 +24,16 @@ CLASS_RANGE: dict[str, tuple[float, float]] = {
     "8_12": (8.0, 12.0),
     "over_12": (12.0, 16.0),
 }
+
+# 融合パラメータ
+OUTLIER_SIGMA = 2.0
+OUTLIER_GEOMETRY_CONF_SCALE = 0.5
+GEOMETRY_WEIGHT_MIN = 0.15
+LLM_WEIGHT_MIN = 0.15
+LLM_WEIGHT_SCALE = 0.8
+UNCERTAINTY_MIN_RATIO = 0.15
+SPREAD_CONF_DIVISOR = 3.0
+VLM_ONLY_CONF_SCALE = 0.4
 
 CLASS_LABEL = {
     "under_3_5": "狭(〜3.5)",
@@ -121,7 +132,8 @@ def available() -> bool:
     return bool(os.environ.get("GEMINI_API_KEY"))
 
 
-def ask_road(client: httpx.Client, image: bytes, *, timeout_s: float = 90.0) -> dict:
+def ask_road(client: httpx.Client, image: bytes, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
+    """Gemini Decision 1 に道路画像を投げ、正規化済み判定を返す。"""
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise VlmError("GEMINI_API_KEY が無い")
@@ -250,27 +262,32 @@ def fuse(width: dict, vlm: dict) -> dict:
         return {
             **result,
             "width_m": round(llm_mean, 2),
-            "uncertainty_m": round(max(llm_std, 0.15 * llm_mean), 2),
+            "uncertainty_m": round(max(llm_std, UNCERTAINTY_MIN_RATIO * llm_mean), 2),
             "width_class": f"vlm:{vlm.get('width_class')}",
-            "confidence": round(0.4 * llm_conf, 2),
+            "confidence": round(VLM_ONLY_CONF_SCALE * llm_conf, 2),
             "method": "vlm_only",
         }
 
     # 幾何が LLM 分布の外側（2σ 超）なら幾何を割り引く。
-    if llm_std > 0 and abs(float(geometry) - llm_mean) > 2.0 * llm_std:
-        geometry_conf *= 0.5
-    weight_geometry = max(0.15, min(1.0, geometry_conf))
-    weight_llm = max(0.15, min(1.0, llm_conf)) * 0.8
-    fused = (float(geometry) * weight_geometry + llm_mean * weight_llm) / (
-        weight_geometry + weight_llm
-    )
+    if llm_std > 0 and abs(float(geometry) - llm_mean) > OUTLIER_SIGMA * llm_std:
+        geometry_conf *= OUTLIER_GEOMETRY_CONF_SCALE
+    weight_geometry = max(GEOMETRY_WEIGHT_MIN, min(1.0, geometry_conf))
+    weight_llm = max(LLM_WEIGHT_MIN, min(1.0, llm_conf)) * LLM_WEIGHT_SCALE
+    total_weight = weight_geometry + weight_llm
+    fused = (float(geometry) * weight_geometry + llm_mean * weight_llm) / total_weight
     uncertainty = max(
-        0.15 * fused,
-        llm_std * (weight_llm / (weight_geometry + weight_llm)),
-        float(width.get("uncertainty_m") or 0.0)
-        * (weight_geometry / (weight_geometry + weight_llm)),
+        UNCERTAINTY_MIN_RATIO * fused,
+        llm_std * (weight_llm / total_weight),
+        float(width.get("uncertainty_m") or 0.0) * (weight_geometry / total_weight),
     )
     confidence = max(0.0, min(1.0, 1.0 - uncertainty / max(1.0, fused)))
+    # 3系統（前方幾何・nadir・LLM）が食い違うほど自信を落とす。
+    nadir = width.get("nadir") or {}
+    nadir_width = nadir.get("width_m")
+    if nadir_width:
+        values = [float(geometry), float(nadir_width), llm_mean]
+        spread = max(values) - min(values)
+        confidence /= 1.0 + spread / SPREAD_CONF_DIVISOR
     return {
         **result,
         "geometry_width_m": geometry,

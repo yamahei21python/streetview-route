@@ -391,6 +391,7 @@ def _expand_row(
     model: np.ndarray,
     *,
     threshold: float = MODEL_COLOR_DISTANCE_MAX,
+    bridge_px: int = MODEL_BRIDGE_PX,
 ) -> tuple[int, int] | None:
     """シード色に近い区間を左右へ伸ばす。細い線（白線）だけ橋渡しする。"""
     length = len(row)
@@ -408,9 +409,9 @@ def _expand_row(
         index = center
         while True:
             limit = (
-                min(length, index + MODEL_BRIDGE_PX + 1)
+                min(length, index + bridge_px + 1)
                 if direction > 0
-                else index - MODEL_BRIDGE_PX
+                else index - bridge_px
             )
             window = (
                 range(index + 1, limit)

@@ -11,9 +11,9 @@ from pathlib import Path
 
 import httpx
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from streetview_route.jobs import road_vlm
+from streetview_route.jobs import road_nadir, road_vlm
 from streetview_route.jobs.road_audit import merge_all, summarize
 from streetview_route.jobs.road_cv import (
     Camera,
@@ -21,6 +21,7 @@ from streetview_route.jobs.road_cv import (
     ground_to_pixel,
 )
 from streetview_route.providers.overpass import RoadWay, fetch_ways, route_bbox
+from streetview_route.providers.pano_tiles import fetch_equirect
 
 CLASS_LABEL = {
     "narrow": "狭(〜3.5)",
@@ -141,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-lines", action="store_true", help="白線方式を使わない")
     parser.add_argument("--no-osm", action="store_true", help="Overpass を使わない")
     parser.add_argument("--no-vlm", action="store_true", help="Gemini 判定を使わない")
+    parser.add_argument("--pano", action="store_true", help="パノラマを stitch し nadir 幅も測る")
+    parser.add_argument("--pano-zoom", type=int, default=3)
+    parser.add_argument("--pano-fov", type=float, default=140.0)
     args = parser.parse_args(argv)
 
     manifest_path = Path(args.manifest)
@@ -154,10 +158,12 @@ def main(argv: list[str] | None = None) -> int:
 
     use_vlm = road_vlm.available() and not args.no_vlm
     vlm_client = httpx.Client() if use_vlm else None
+    pano_client = httpx.Client() if args.pano else None
+    pano_cache = out_dir / "panos"
     cam: Camera | None = None
     records: list[dict] = []
     print(
-        f"{'seq':>4} {'geom':>6} {'±':>5} {'vlm':>14} {'fused':>6} {'±':>5} "
+        f"{'seq':>4} {'geom':>6} {'nadir':>6} {'vlm':>14} {'fused':>6} {'±':>5} "
         f"{'conf':>5} {'clr':>6} {'wire':>4}"
     )
     for item in items:
@@ -174,7 +180,26 @@ def main(argv: list[str] | None = None) -> int:
                 camera_height_m=args.camera_height,
             )
         result = analyze(cam, rgb, use_lines=not args.no_lines)
-        geometry_width = result["width"].get("width_m")
+        if pano_client is not None and item.get("pano_id"):
+            try:
+                equirect = fetch_equirect(
+                    pano_client,
+                    str(item["pano_id"]),
+                    zoom=args.pano_zoom,
+                    cache_dir=pano_cache,
+                )
+                nadir = road_nadir.measure_equirect(
+                    equirect,
+                    camera_height_m=args.camera_height,
+                    fov_deg=args.pano_fov,
+                )
+                result["width"] = road_nadir.merge_nadir(result["width"], nadir)
+            except (httpx.HTTPError, ValueError, OSError, RuntimeError, UnidentifiedImageError) as exc:
+                # パノラマ失敗でも前方推定は残す。想定外バグは握り潰さない。
+                result["pano_error"] = str(exc)
+        geometry_width = result["width"].get("geometry_width_m")
+        if geometry_width is None:
+            geometry_width = result["width"].get("width_m")
         if vlm_client is not None:
             try:
                 vlm = road_vlm.ask_road(vlm_client, path.read_bytes())
@@ -198,8 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         width = result["width"]
         overhead = result["overhead"]
         vlm_class = (width.get("vlm") or {}).get("width_class", "-")
+        nadir = width.get("nadir") or {}
         print(
-            f"{seq:>4} {str(geometry_width):>6} {str(width.get('geometry_uncertainty_m', width.get('uncertainty_m'))):>5} "
+            f"{seq:>4} {str(geometry_width):>6} {str(nadir.get('width_m', '-')):>6} "
             f"{road_vlm.CLASS_LABEL.get(vlm_class, vlm_class):>14} "
             f"{str(width['width_m']):>6} {str(width.get('uncertainty_m')):>5} "
             f"{width['confidence']:>5.2f} "
@@ -209,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if vlm_client is not None:
         vlm_client.close()
+    if pano_client is not None:
+        pano_client.close()
 
     merged = None
     summary = None
