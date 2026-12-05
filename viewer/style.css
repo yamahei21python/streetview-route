@@ -383,3 +383,15 @@ button.ghost {
   color: #e8eaed;
   cursor: pointer;
 }
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.6);
+}
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

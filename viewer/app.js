@@ -275,7 +275,7 @@ function renderPlanResult(plan, estimate) {
   state.lastEstimate = estimate;
   state.acquired = [];
   el.acquireResults.innerHTML = "";
-  el.downloadZip.hidden = true;
+  el.downloadZip.disabled = true;
   const ok = (plan.samples || []).filter(function (s) {
     return s.status === "ok";
   });
@@ -387,6 +387,14 @@ function widthRow(audit) {
   return row;
 }
 
+function updatePlanAvailability() {
+  const ready =
+    el.origin.value.trim().length > 0 && el.destination.value.trim().length > 0;
+  if (!el.planButton.textContent.includes("計画中")) {
+    el.planButton.disabled = !ready;
+  }
+}
+
 function updateWidthSummary() {
   const box = el.acquireWidthSummary;
   if (!box) return;
@@ -440,7 +448,7 @@ function renderAcquired() {
     }
     el.acquireResults.appendChild(card);
   });
-  el.downloadZip.hidden = state.acquired.length === 0;
+  el.downloadZip.disabled = state.acquired.length === 0;
 }
 
 async function loadRun(run, note) {
@@ -605,7 +613,7 @@ async function acquireImages() {
   state.acquired = [];
   el.acquire.disabled = true;
   el.acquireResults.innerHTML = "";
-  el.downloadZip.hidden = true;
+  el.downloadZip.disabled = true;
 
   const chunkSize = 20;
   let done = 0;
@@ -808,7 +816,7 @@ async function acquireViaGithub() {
   state.ghStartedAt = Date.now();
   state.ghEstimateSec = estimateGitHubSeconds(okCount, body.shard_count || 1);
   el.acquireResults.innerHTML = "";
-  el.downloadZip.hidden = true;
+  el.downloadZip.disabled = true;
 
   const deadline = Date.now() + 20 * 60 * 1000;
   while (Date.now() < deadline) {
@@ -913,8 +921,8 @@ async function submitPlan() {
     el.planError.textContent = String(err.message || err);
     el.planError.hidden = false;
   } finally {
-    el.planButton.disabled = false;
     el.planButton.textContent = "計画（見積）";
+    updatePlanAvailability();
   }
 }
 
@@ -923,6 +931,9 @@ async function submitPlan() {
 el.addWaypoint.addEventListener("click", function () {
   addWaypointRow("");
 });
+el.origin.addEventListener("input", updatePlanAvailability);
+el.destination.addEventListener("input", updatePlanAvailability);
+updatePlanAvailability();
 el.planButton.addEventListener("click", submitPlan);
 el.origin.addEventListener("input", renderPickedPoints);
 el.destination.addEventListener("input", renderPickedPoints);
