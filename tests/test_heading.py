@@ -146,3 +146,21 @@ def test_choose_link_heading_ignores_side_street(
             client, _sample(), [(49, "fwd"), (139, "side")], forward=49
         )
     assert choice.yaw == 49
+
+
+def test_choose_link_heading_uses_route_when_only_side_streets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """交差点で側道リンクしか無いときは路線の方位を使う。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def fake(client, url):  # noqa: ANN001 - test double
+        return 0.95
+
+    monkeypatch.setattr(h, "gemini_road_probability", fake)
+    with _client(lambda request: httpx.Response(200, content=b"jpeg")) as client:
+        choice = h.choose_link_heading(
+            client, _sample(), [(139, "a"), (319, "b")], forward=52
+        )
+    assert choice.source == "route"
+    assert choice.yaw == 52

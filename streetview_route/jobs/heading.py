@@ -65,8 +65,9 @@ class HeadingChoice:
         self.error = error
 
 
-# 前方とみなす角度。これより外れたリンクは「道なりでない」として後回し。
-FORWARD_WINDOW_DEG = 75.0
+# この角度以内のリンクだけ「道なり」として採用する。外れたら路線の方位を使う
+# （パノラマは 360 度なので、リンクが側道しか無くても前方は描ける）。
+FORWARD_SNAP_DEG = 45.0
 # これ以上なら道路を向いているとみなす（Gemini の確率）。
 ROAD_MIN_PROBABILITY = 0.5
 
@@ -356,21 +357,26 @@ def choose_link_heading(
             errors.append(str(exc))
             continue
         scored.append((yaw, probability))
-    if not scored:
-        best = min(
-            links,
-            key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
-        )[0]
-        return HeadingChoice(best, 1.0, "link", "; ".join(errors) or "Gemini 無効")
-    # 前方半球のリンクだけを候補にする。直進路では前後どちらも「道路」に見えるため、
-    # 確率の僅差で後ろ向きが勝つのを防ぐ（進行方向を優先する）。
-    def gap(yaw: int) -> float:
+    def gap_of(yaw: int) -> float:
         return abs((yaw - forward + 180) % 360 - 180)
 
-    forward_side = [item for item in scored if gap(item[0]) <= FORWARD_WINDOW_DEG]
+    if not scored:
+        closest = min(links, key=lambda item: gap_of(item[0]))[0]
+        if gap_of(closest) <= FORWARD_SNAP_DEG:
+            return HeadingChoice(closest, 1.0, "link", "; ".join(errors) or "Gemini 無効")
+        return HeadingChoice(
+            int(round(forward)) % 360, 1.0, "route", "; ".join(errors) or "リンクが前方に無い"
+        )
+    # 前方 45 度以内のリンクだけを候補にする。直進路では前後どちらも「道路」に見え、
+    # 交差点では側道リンクしか無いことがある。その場合は路線の方位をそのまま使う。
+    forward_side = [item for item in scored if gap_of(item[0]) <= FORWARD_SNAP_DEG]
     road_like = [item for item in forward_side if item[1] >= ROAD_MIN_PROBABILITY]
-    pool = road_like or forward_side or scored
-    best_yaw, best_p = min(pool, key=lambda item: gap(item[0]))
+    pool = road_like or forward_side
+    if not pool:
+        return HeadingChoice(
+            int(round(forward)) % 360, 1.0, "route", "; ".join(errors) or "前方にリンクが無い"
+        )
+    best_yaw, best_p = min(pool, key=lambda item: gap_of(item[0]))
     return HeadingChoice(best_yaw, best_p, "link", "; ".join(errors) or None)
 
 
