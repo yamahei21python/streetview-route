@@ -433,3 +433,8 @@ label:has(input:disabled) {
   border-color: #e8eaed;
   font-weight: 600;
 }
+
+.plan-summary {
+  margin: 0;
+  font-weight: 600;
+}

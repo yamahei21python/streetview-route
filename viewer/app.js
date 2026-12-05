@@ -214,10 +214,7 @@ function renderPlanResult(plan, estimate) {
   const counts = (estimate.plan && estimate.plan.counts_by_status) || {};
   const holes = estimate.holes || [];
   const failed = counts.failed || 0;
-  const rows = [
-    ["撮像点", num(plan.estimated_images, " 枚")],
-    ["距離", num(route.total_distance_m, " m")],
-  ];
+  const rows = [];
   // 正常時は内訳を出さない。穴・重複・失敗があるときだけ理由を見せる。
   if ((counts.hole || 0) > 0 || (counts.duplicate || 0) > 0 || failed > 0) {
     rows.push([
@@ -235,6 +232,14 @@ function renderPlanResult(plan, estimate) {
   }
 
   el.planResult.innerHTML = "";
+  const summary = document.createElement("p");
+  summary.className = "plan-summary";
+  summary.textContent =
+    "撮像点 " +
+    num(plan.estimated_images, " 枚") +
+    " ・ 距離 " +
+    num(route.total_distance_m, " m");
+  el.planResult.appendChild(summary);
   const dl = document.createElement("dl");
   rows.forEach(function (pair) {
     const dt = document.createElement("dt");
@@ -244,7 +249,7 @@ function renderPlanResult(plan, estimate) {
     dl.appendChild(dt);
     dl.appendChild(dd);
   });
-  el.planResult.appendChild(dl);
+  if (rows.length) el.planResult.appendChild(dl);
 
   // 内部制約の露出と常時出る定型文は捨てる。人間に見せる意味がある警告だけ残す。
   const warnings = (estimate.warnings || []).filter(function (warning) {
