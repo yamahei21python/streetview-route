@@ -389,8 +389,6 @@ def main() -> int:
     params = ImageParams(**data["image_params"])
     _density = DensityConfig(**data.get("density", {}))
 
-    tile_session = create_tile_session(httpx.Client(), os.environ["SVR_SERVER_KEY"])
-
     plan_cli = load_plan_cli()
     planner, _guard, source = plan_cli._wire(
         plan_cli.load_config(SETTINGS.config_path),
@@ -401,6 +399,9 @@ def main() -> int:
         planner._route = route
         planner.probe_samples(assigned, params, probe_cache=False)
         with httpx.Client() as fix_client:
+            tile_session = create_tile_session(
+                fix_client, os.environ["SVR_SERVER_KEY"]
+            )
             fixed = repair_samples(
                 assigned,
                 route,

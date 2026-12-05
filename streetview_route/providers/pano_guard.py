@@ -137,11 +137,6 @@ def sky_ratio(content: bytes | None) -> float | None:
     return float(((bright > 0.6) & (chroma < 0.28)).mean())
 
 
-# 駅の addressComponents だけでは路上 pano も該当する（実測: 千駄木駅前の道路）。
-# 空が写っていないときだけ「駅構内・地下」と判定する。
-INDOOR_SKY_MAX = 0.10
-
-
 def gemini_indoor_probability(client: httpx.Client, content: bytes | None) -> float | None:
     """画像が屋内（駅構内・地下・建物内）かどうかの確率。"""
     gemini_key = os.environ.get("GEMINI_API_KEY")
@@ -337,5 +332,4 @@ def repair_samples(
         item.skip_reason = reason + f"（{where}の pano で代替）"
         fixed += 1
     return fixed
-
 

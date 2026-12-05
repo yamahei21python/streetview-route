@@ -11,14 +11,12 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # スクリプト単体実行時にリポジトリルートを path に通す（変更・削除禁止）
 
 import httpx
 
-from streetview_route.providers.routes import RoutesClientImpl
-from streetview_route.providers.streetview import StreetViewClientImpl
 from streetview_route.config import (
     PROVIDERS,
     budget_limits_from_config,
@@ -63,6 +61,9 @@ from streetview_route.domain.types import (
 )
 
 from streetview_route.settings import Settings, find_project_root
+
+if TYPE_CHECKING:
+    from streetview_route.providers.streetview import StreetViewClientImpl
 
 REPO_ROOT = find_project_root()
 SETTINGS = Settings.load()
@@ -248,6 +249,10 @@ def _wire(
     provider: str | None = None,
     image_source: ImageSource | None = None,
 ) -> tuple[Planner, BudgetGuard, ImageSource]:
+    # 重い具象 provider は composition root の配線時だけ解決する。
+    from streetview_route.providers.routes import RoutesClientImpl
+    from streetview_route.providers.streetview import StreetViewClientImpl
+
     geo = GeoMathImpl()
     providers = providers_from_config(cfg)
     image_params = image_params_from_config(cfg)
