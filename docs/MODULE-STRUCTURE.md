@@ -135,13 +135,16 @@ entrypoint として探すため（プラットフォーム要件）。中身は
 - 新しい保存先は `infra/` に置き、`planning` からは Protocol 経由で使う
 - CLI は「引数 → Settings → 組み立て → 実行」だけ。ロジックを書かない
 
-## 既知の負債（意図的に今回は触らない）
+## 既知の負債
 
 | 重要度 | 箇所 | 内容 | いつ直すか |
 |---|---|---|---|
-| P1 | `providers/__init__.py` | 全 provider を eager import。provider 追加時に循環しやすい | provider を 3 つ以上増やすとき。遅延 import / registry 化 |
-| P2 | `planning/planner.py` | `GoogleStaticSource`（具象）と `POLYLINE_QUALITY`（infra 定数）に依存 | composition root を作るとき。planner は Protocol だけ受ける |
-| P2 | `planning/acquire.py` | `BudgetGuard`（infra 実装）を直接参照 | BudgetGuard を Protocol 化するとき |
-| P3 | `providers/*` | `infra.env` に依存（env 解決を provider 内で行う） | Settings から key を注入するとき |
+| P3 | `planning/acquire.py` | `infra.env` から取得時署名の key を読む | provider 側へ key を渡す設計にするとき |
+| P3 | `providers/pano_guard.py` | Google Maps 固有の補修ロジック（屋内判定・近傍 pano） | Mapillary など他 provider でも同じ補修が要るとき一般化 |
 
-domain への I/O 混入は無し（AST 比較・import 検査済み）。
+2026-12-05 に解消:
+- `providers/__init__` の eager import → 遅延 import（`__getattr__`）へ
+- `planning/planner.py` の具象 `GoogleStaticSource` 依存 → composition root が注入
+- `planning/acquire.py` の具象 `BudgetGuard` 依存 → `ImageBudget` Protocol
+- `POLYLINE_QUALITY` を `domain/types.py` へ移動（planning は infra を見ない）
+- ローカル Google Static 取得でも駅構内 pano を補修（`fetch` が `pano_guard` を使用）

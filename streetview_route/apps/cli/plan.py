@@ -48,9 +48,6 @@ from streetview_route.planning.estimate import (
 )
 from streetview_route.domain.geo import GeoMathImpl
 from streetview_route.providers.base import ImageSource, ProviderError
-from streetview_route.providers.google_static import GoogleStaticSource
-from streetview_route.providers.google_web import GoogleWebSource
-from streetview_route.providers.mapillary import MapillarySource
 from streetview_route.planning.planner import Planner
 from streetview_route.infra.store import PlanStore
 from streetview_route.domain.urls import strip_key
@@ -303,6 +300,9 @@ def _build_source(
     out_dir: str | Path | None,
 ) -> ImageSource:
     if provider == "mapillary":
+        # 具象 provider は使うときだけ import（P1: eager import を避ける）
+        from streetview_route.providers.mapillary import MapillarySource
+
         settings = providers["mapillary"]
         index_path = _cache_root(cfg, out_dir) / "mapillary_attributions.json"
         # token は SVR_MAPILLARY_TOKEN だけ。無ければここで MissingKeyError（exit 2）
@@ -315,6 +315,8 @@ def _build_source(
             attribution_index_path=index_path,
         )
     if provider == "google_web":
+        from streetview_route.providers.google_web import GoogleWebSource
+
         settings = providers["google_web"]
         # key は参照しない。image_size の clamp 超過は ConfigError（exit 2）。
         return GoogleWebSource(
@@ -328,6 +330,8 @@ def _build_source(
             # metadata（無料 SKU）で pano 座標・撮影日を補う。key は google_static と共通。
             key_env=providers["google_static"]["key_env"],
         )
+    from streetview_route.providers.google_static import GoogleStaticSource
+
     return GoogleStaticSource(streetview, params=image_params)
 
 

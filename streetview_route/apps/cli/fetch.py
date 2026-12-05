@@ -19,7 +19,12 @@ from pathlib import Path
 
 import httpx
 
-from streetview_route.config import budget_limits_from_config, load_config, provider_from_config
+from streetview_route.config import (
+    budget_limits_from_config,
+    image_params_from_config,
+    load_config,
+    provider_from_config,
+)
 from streetview_route.planning.acquire import (
     MANIFEST_NAME,
     AcquisitionResult,
@@ -38,7 +43,10 @@ from streetview_route.providers.google_web import (
     PROVIDER_ID as GOOGLE_WEB_PROVIDER,
 )
 from streetview_route.infra.store import BLOB_TOKEN_ENV, upload_blob
+from streetview_route.domain.geo import GeoMathImpl
 from streetview_route.domain.types import LegGeometry, RouteGeometry
+from streetview_route.providers.pano_guard import create_tile_session, repair_samples
+from streetview_route.providers.streetview import StreetViewClientImpl
 
 from streetview_route.settings import Settings, find_project_root
 
@@ -378,6 +386,52 @@ def _route_from_geojson(path: Path) -> RouteGeometry | None:
     )
 
 
+def _repair_if_needed(
+    plan,
+    cfg: dict,
+    provider: str,
+    client: httpx.Client,
+    transport: httpx.BaseTransport | None,
+) -> None:
+    """サーバ側の Google Static 取得でも、駅構内 pano を近傍の屋外 pano に差し替える。
+
+    - Google Static のみ（google_web は shard 側で同じ処理をする）
+    - 車モードのみ（徒歩は屋内もあり得る）
+    - transport 注入時（テスト）はネットワークに出ないので何もしない
+    """
+    if provider != "google_static":
+        return
+    if transport is not None:
+        return
+    if str(read_env("SVR_PANO_GUARD") or "1") == "0":
+        return
+    if (plan.route.travel_mode or "").upper() != "DRIVE":
+        return
+    key = read_env("SVR_SERVER_KEY")
+    if not key:
+        return
+    session = create_tile_session(client, key)
+    if not session:
+        return
+    fixed = repair_samples(
+        plan.samples,
+        plan.route,
+        GeoMathImpl(),
+        client,
+        session,
+        key,
+        reject_indoor=True,
+    )
+    if not fixed:
+        return
+    params = image_params_from_config(cfg)
+    streetview = StreetViewClientImpl(client=client, key=key)
+    for sample in plan.samples:
+        if sample.status == "ok":
+            sample.image_url = streetview.build_image_url(sample, params)
+    print(f"fetch.py: 駅構内 pano / 穴 {fixed} 件を補修した", file=sys.stderr)
+
+
 def _run(
     args: argparse.Namespace,
     *,
@@ -419,6 +473,7 @@ def _run(
         httpx.Client(transport=transport) if transport is not None else httpx.Client()
     )
     try:
+        _repair_if_needed(plan, cfg, provider, client, transport)
         result = acquire(
             plan,
             source,

@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from streetview_route.providers.routes import RoutesClientImpl
+from streetview_route.providers.google_static import GoogleStaticSource
 from streetview_route.providers.streetview import StreetViewClientImpl
 from streetview_route.infra.budget import BudgetGuard
 from streetview_route.domain.errors import BudgetExceeded
@@ -159,6 +160,7 @@ class Harness:
             guard=self.guard,
             store=self.store,
             config=self.config,
+            image_source=GoogleStaticSource(streetview),
         )
 
     # -------------------------------------------------------- MockTransport

@@ -19,8 +19,6 @@ from typing import Protocol
 from streetview_route.domain.errors import ConfigError
 from streetview_route.domain.objective import ObjectiveWeights, score_samples
 from streetview_route.providers.base import ImageSource, PanoHit, ProviderError
-from streetview_route.providers.google_static import GoogleStaticSource
-from streetview_route.infra.store import POLYLINE_QUALITY
 from streetview_route.domain.types import (
     DensityConfig,
     GeoMath,
@@ -32,6 +30,7 @@ from streetview_route.domain.types import (
     RouteGeometry,
     RoutesClient,
     SamplePoint,
+    POLYLINE_QUALITY,
 )
 
 _EPS_M = 1e-3  # 同じ撮像点とみなす沿い距離差（mm オーダー）
@@ -132,9 +131,9 @@ class Planner:
         self._store = store
         self._config = config
         self._sample_builder: SampleBuilder = sample_builder or _default_sample_builder
-        # provider 抽象の seam。未注入なら Google Static 互換（routes client を包む）。
+        # provider は composition root（apps/cli/plan.py 等）が必ず注入する。
         self._image_source = image_source
-        self._source: ImageSource = image_source or GoogleStaticSource(routes)
+        self._source: ImageSource | None = None
         self._route: RouteGeometry | None = None
         self._hits: dict[tuple[float, float], PanoHit | None] = {}
         self._budget_capped: tuple[int, int] | None = None
@@ -164,11 +163,12 @@ class Planner:
             else None
         )
 
-        # provider は 1 run 1 つ。未注入なら Google Static 互換（routes client を包む）。
         if self._image_source is None:
-            self._source = GoogleStaticSource(self._routes, params=image_params)
-        else:
-            self._source = self._image_source
+            raise ConfigError(
+                "image_source が未設定。provider の生成は composition root が行う"
+            )
+        # 1 run 1 provider。
+        self._source = self._image_source
 
         # 0. plan cache。入力だけで引き、hit なら routes / probe を 1 回も叩かない。
         key: str | None = None

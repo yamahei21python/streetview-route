@@ -151,3 +151,7 @@ class RoutesClient(Protocol):
     def build_image_url(self, sample: SamplePoint, params: ImageParams) -> str:
         """URL を組み立てるだけ。ここで fetch しない。"""
         ...
+
+
+# Routes API に常時送る値。plan cache key と実リクエストで同じ定数を使う。
+POLYLINE_QUALITY = "HIGH_QUALITY"

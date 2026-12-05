@@ -9,6 +9,7 @@ import pytest
 from streetview_route.domain.errors import BudgetExceeded, ConfigError, StorageError
 from streetview_route.providers.base import ImageRef, PanoHit, ProviderError
 from streetview_route.planning.planner import Planner
+from streetview_route.providers.google_static import GoogleStaticSource
 from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
@@ -333,7 +334,7 @@ def build(
         store=store,
         config=config or CONFIG,
         sample_builder=sample_builder,
-        image_source=image_source,
+        image_source=image_source or GoogleStaticSource(routes),
     )
     return planner, routes, guard, store
 

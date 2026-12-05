@@ -15,11 +15,10 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 import httpx
 
-from streetview_route.infra.budget import BudgetGuard
 from streetview_route.domain.errors import BudgetExceeded, StorageError
 from streetview_route.providers.base import ImageSource
 from streetview_route.domain.urls import add_key
@@ -98,12 +97,22 @@ class AcquisitionResult:
 # ---------------------------------------------------------------- 取得
 
 
+class ImageBudget(Protocol):
+    """取得時の予算。実装は infra.budget.BudgetGuard（planning からは見ない）。"""
+
+    def check_and_raise(self, kind: str = "image", n: int = 1) -> None: ...
+
+    def record(self, kind: str = "image", n: int = 1) -> None: ...
+
+    def record_with_limit(self, kind: str = "image", n: int = 1) -> None: ...
+
+
 def acquire(
     plan: PlanResult,
     source: ImageSource,
     http: httpx.Client,
     dest: str | Path,
-    guard: BudgetGuard,
+    guard: ImageBudget,
     *,
     resume: bool = True,
     timeout: float = 30.0,

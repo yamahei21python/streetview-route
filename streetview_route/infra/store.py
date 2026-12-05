@@ -43,7 +43,7 @@ BLOB_KEY_PREFIX = "svr"
 
 # request に送る polylineQuality（routes_client.POLYLINE_QUALITY と同じ値）。
 # key には「送る値」を入れる。片方だけ変えると cache が別物になるので必ず揃える。
-POLYLINE_QUALITY = "HIGH_QUALITY"
+from streetview_route.domain.types import POLYLINE_QUALITY  # noqa: E402  (公開定数の再輸出)
 
 # サンプラの挙動を変えたら上げる。同じ入力でも古い計画（重複だらけ等）を返さないため。
 PLAN_CACHE_VERSION = 3
