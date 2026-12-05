@@ -19,7 +19,7 @@ from typing import Protocol
 from streetview_route.domain.errors import ConfigError
 from streetview_route.domain.objective import ObjectiveWeights, score_samples
 from streetview_route.domain.geo import project_on_polyline
-from streetview_route.planning.pano_march import MarchConfig, march
+from streetview_route.planning.pano_sampling import sample_panos
 from streetview_route.planning.session import PlanningSession
 from streetview_route.providers.base import ImageSource, PanoHit, ProviderError
 from streetview_route.domain.types import (
@@ -321,43 +321,14 @@ class Planner:
         def probe(lat: float, lng: float) -> ProbeResult:
             return self._probe(lat, lng, image_params, memo, probe_cache)
 
-        target = density.target_images
-        if target <= 0 and density.interval_m > 0:
-            target = int(total // max(1.0, density.interval_m)) + 1
-        # 枚数指定なら target から間隔を決める（interval_m は入力値で target と無関係）。
-        interval = 0.0 if density.target_images > 0 else density.interval_m
-        walked = march(
+        return sample_panos(
+            total_m=total,
             point_at=point_at,
             probe=probe,
             project=project,
-            config=MarchConfig(
-                total_m=total,
-                interval_m=interval,
-                target_images=int(density.max_images if target > density.max_images else target),
-                radius_m=image_params.radius_m,
-            ),
+            density=density,
+            image_params=image_params,
         )
-        samples: list[SamplePoint] = []
-        for index, item in enumerate(walked.samples):
-            if item.status != "ok":
-                continue
-            samples.append(
-                SamplePoint(
-                    index=index,
-                    distance_m=item.along_m,
-                    lat=item.lat,
-                    lng=item.lng,
-                    heading_deg=item.heading_deg,
-                    kind="interval",
-                    pano_id=item.pano_id,
-                    pano_lat=item.pano_lat,
-                    pano_lng=item.pano_lng,
-                    offset_m=0.0,
-                    captured_date=item.captured_date,
-                    status="ok",
-                )
-            )
-        return samples, walked.holes
 
     def _project_on_route(
         self,
