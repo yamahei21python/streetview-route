@@ -435,3 +435,8 @@ label:has(input:disabled) {
   margin: 0;
   font-weight: 600;
 }
+
+.width-label.muted {
+  color: #9aa0a6;
+  font-weight: 400;
+}

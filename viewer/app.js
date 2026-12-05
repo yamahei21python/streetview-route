@@ -445,6 +445,15 @@ function renderAcquired() {
     if (audit) {
       card.appendChild(widthRow(audit));
       card.dataset.width = String(audit.width_m);
+    } else if (state.audit) {
+      const row = document.createElement("div");
+      row.className = "width-row";
+      const missing = document.createElement("span");
+      missing.className = "width-label muted";
+      missing.textContent = "—";
+      missing.title = "道幅を計算できませんでした（パノラマ取得失敗など）";
+      row.appendChild(missing);
+      card.appendChild(row);
     }
     el.acquireResults.appendChild(card);
   });
