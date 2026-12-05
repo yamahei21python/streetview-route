@@ -718,7 +718,10 @@ def test_cli_google_web_without_playwright_exits_2(
 ) -> None:
     monkeypatch.setenv("SVR_SERVER_KEY", "route-only-key")
     # playwright 未インストールを再現（from playwright.sync_api import ... が ImportError）
+    # 先に他テストが playwright.sync_api を import していると、親だけ None にしても
+    # サブモジュールが sys.modules に残って import が通る。両方落とす。
     monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
     routes = RoutesFake()
     out = tmp_path / "plan.json"
 
