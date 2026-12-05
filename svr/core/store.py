@@ -44,7 +44,7 @@ BLOB_KEY_PREFIX = "svr"
 POLYLINE_QUALITY = "HIGH_QUALITY"
 
 # サンプラの挙動を変えたら上げる。同じ入力でも古い計画（重複だらけ等）を返さないため。
-PLAN_CACHE_VERSION = 2
+PLAN_CACHE_VERSION = 3
 
 
 # ---------------------------------------------------------------- canonical key

@@ -424,6 +424,43 @@ def test_hole_retry_is_capped_and_keeps_reasons() -> None:
     assert len(result.samples) > 6
 
 
+def test_hole_without_pano_is_filled_by_nearby_pano() -> None:
+    # 100 m 地点だけ ZERO_RESULTS。ルート沿い ±20 m にパノラマがあるので代替できる。
+    def probe_gap(lat: float, lng: float) -> ProbeResult:
+        x = x_of(lng)
+        if 90.0 <= x <= 110.0:
+            return ProbeResult(found=False, raw_status="ZERO_RESULTS")
+        nearest = round(x / 5.0) * 5.0
+        return ProbeResult(
+            found=True,
+            pano_id=f"g{int(nearest)}",
+            pano_lat=lat,
+            pano_lng=lng_of(nearest),
+            captured_date="2024-01",
+            raw_status="OK",
+        )
+
+    density = replace(DENSITY, hole_retry_rounds=0)
+    planner, _, _, _ = build(probe_gap)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", density, PARAMS)
+
+    assert not [s for s in result.samples if s.status == "hole"]
+    filled = [s for s in result.samples if "代替" in (s.skip_reason or "")]
+    assert len(filled) == 1
+    assert filled[0].status == "ok"
+    assert filled[0].pano_id
+    assert filled[0].lat == pytest.approx(0.0)
+    assert any("補完した" in w for w in result.warnings)
+
+
+def test_hole_fallback_respects_max_offset() -> None:
+    # パノラマが常に 80 m 離れている＝位置超過の穴。代替対象外なので穴のまま。
+    planner, _, _, _ = build(probe_far)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", replace(DENSITY, hole_retry_rounds=0), PARAMS)
+
+    assert all(s.status == "hole" for s in result.samples)
+
+
 def test_rounds_never_exceed_limit() -> None:
     density = DensityConfig(
         interval_m=100.0,
