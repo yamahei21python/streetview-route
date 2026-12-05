@@ -130,3 +130,14 @@ streetview_route/
   `providers/__init__.IMAGE_PROVIDERS` に名前を足す
 - 新しい保存先は `infra/` に置き、`planning` からは Protocol 経由で使う
 - CLI は「引数 → Settings → 組み立て → 実行」だけ。ロジックを書かない
+
+## 既知の負債（意図的に今回は触らない）
+
+| 重要度 | 箇所 | 内容 | いつ直すか |
+|---|---|---|---|
+| P1 | `providers/__init__.py` | 全 provider を eager import。provider 追加時に循環しやすい | provider を 3 つ以上増やすとき。遅延 import / registry 化 |
+| P2 | `planning/planner.py` | `GoogleStaticSource`（具象）と `POLYLINE_QUALITY`（infra 定数）に依存 | composition root を作るとき。planner は Protocol だけ受ける |
+| P2 | `planning/acquire.py` | `BudgetGuard`（infra 実装）を直接参照 | BudgetGuard を Protocol 化するとき |
+| P3 | `providers/*` | `infra.env` に依存（env 解決を provider 内で行う） | Settings から key を注入するとき |
+
+domain への I/O 混入は無し（AST 比較・import 検査済み）。

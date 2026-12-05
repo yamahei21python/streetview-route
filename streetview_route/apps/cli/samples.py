@@ -2,11 +2,9 @@
 """GitHub Actions plan job: ルート + 撮像点だけを作る（probe しない）。"""
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 from dataclasses import asdict, replace
-from pathlib import Path
 
 from streetview_route.config import image_params_from_config, load_config, route_from_config
 
