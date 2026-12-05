@@ -10,9 +10,9 @@ from pathlib import Path
 
 import httpx
 
-from streetview_route.jobs import road_vlm
+from streetview_route.jobs import road_params, road_vlm
 from streetview_route.jobs.road_batch import run_batch
-from streetview_route.jobs.road_pipeline import NARROW_BIAS_M, PipelineOptions
+from streetview_route.jobs.road_pipeline import PipelineOptions
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,8 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, help="manifest.json")
     parser.add_argument("--images", required=True, help="画像ディレクトリ")
     parser.add_argument("--out", required=True, help="出力ディレクトリ")
-    parser.add_argument("--camera-height", type=float, default=2.5)
-    parser.add_argument("--fov", type=float, default=90.0)
+    parser.add_argument("--config", default=None, help="config.yaml（運用値）")
+    parser.add_argument("--camera-height", type=float, default=None)
+    parser.add_argument("--fov", type=float, default=None)
     parser.add_argument("--limit", type=int, default=0, help="先頭 N 枚だけ")
     parser.add_argument("--no-overlay", action="store_true")
     parser.add_argument("--no-lines", action="store_true", help="白線方式を使わない")
@@ -30,13 +31,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--narrow-bias",
         type=float,
-        default=NARROW_BIAS_M,
+        default=None,
         help="6m未満から引く補正量（0で無効）",
     )
     parser.add_argument("--pano", action="store_true", help="パノラマを stitch し nadir 幅も測る")
-    parser.add_argument("--pano-zoom", type=int, default=3)
-    parser.add_argument("--pano-fov", type=float, default=140.0)
+    parser.add_argument("--pano-zoom", type=int, default=None)
+    parser.add_argument("--pano-fov", type=float, default=None)
     args = parser.parse_args(argv)
+
+    config_path = args.config
+    if config_path is None and Path("config.yaml").is_file():
+        config_path = "config.yaml"
+    params = road_params.load(config_path)
 
     use_vlm = road_vlm.available() and not args.no_vlm
     vlm_client = httpx.Client() if use_vlm else None
@@ -61,11 +67,23 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=Path(args.out),
             options=PipelineOptions(
                 use_lines=not args.no_lines,
-                camera_height_m=args.camera_height,
-                fov_deg=args.fov,
-                narrow_bias=args.narrow_bias,
-                pano_zoom=args.pano_zoom,
-                pano_fov=args.pano_fov,
+                camera_height_m=(
+                    args.camera_height
+                    if args.camera_height is not None
+                    else params.camera_height_m
+                ),
+                fov_deg=args.fov if args.fov is not None else params.fov_deg,
+                narrow_bias=(
+                    args.narrow_bias
+                    if args.narrow_bias is not None
+                    else params.narrow_bias_m
+                ),
+                pano_zoom=(
+                    args.pano_zoom if args.pano_zoom is not None else params.pano_zoom
+                ),
+                pano_fov=(
+                    args.pano_fov if args.pano_fov is not None else params.pano_fov
+                ),
                 use_pano=args.pano,
             ),
             vlm_client=vlm_client,

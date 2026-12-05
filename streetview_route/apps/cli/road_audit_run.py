@@ -22,7 +22,7 @@ from PIL import Image
 from streetview_route.jobs.pano_view import render
 from streetview_route.providers.pano_tiles import fetch_equirect
 
-from streetview_route.jobs import road_vlm
+from streetview_route.jobs import road_params, road_vlm
 from streetview_route.jobs.road_batch import run_batch
 from streetview_route.jobs.road_pipeline import PipelineOptions
 
@@ -115,12 +115,20 @@ def main() -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
 
+    params = road_params.load("config.yaml")
     with httpx.Client() as vlm_client, httpx.Client() as pano_client:
         run_batch(
             manifest_path=manifest_path,
             images_dir=images_dir,
             out_dir=out_dir,
-            options=PipelineOptions(use_pano=True),
+            options=PipelineOptions(
+                use_pano=True,
+                camera_height_m=params.camera_height_m,
+                fov_deg=params.fov_deg,
+                narrow_bias=params.narrow_bias_m,
+                pano_zoom=params.pano_zoom,
+                pano_fov=params.pano_fov,
+            ),
             vlm_client=vlm_client if road_vlm.available() else None,
             pano_client=pano_client,
             use_osm=False,

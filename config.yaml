@@ -1,4 +1,15 @@
 # 運用値はここに寄せる。コードにハードコードしない
+# 道路解析の運用値（算法の画素閾値はコード資産なのでここに置かない）
+road:
+  camera_height_m: 2.5
+  fov_deg: 90
+  narrow_bias_m: 1.8
+  narrow_bias_below_m: 6.0
+  bias_spread_ratio: 1.4
+  pano_zoom: 3
+  pano_fov: 140
+  osm_max_distance_m: 30
+
 route:
   # fixed: 等間隔で点を置いて最寄り pano / pano: pano 実位置を辿って間隔 D で採用
   sampling: pano
