@@ -11,3 +11,6 @@ budget_state.json.lock
 # wrangler local state
 .wrangler/
 .vercel
+
+# editable install artifacts
+*.egg-info/
