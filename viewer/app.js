@@ -137,19 +137,26 @@ function armPick(target, button) {
   el.pickHint.textContent = "地図をクリックして指定";
 }
 
+function setPickedValue(input, value) {
+  input.value = value;
+  // 直接代入では input イベントが飛ばず、計画ボタンの有効化が走らない。
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function handleMapPick(event) {
   if (!state.pickTarget) return;
   const value = pointValue(event.latlng);
   const target = state.pickTarget;
   if (target.kind === "origin") {
-    el.origin.value = value;
+    setPickedValue(el.origin, value);
   } else if (target.kind === "destination") {
-    el.destination.value = value;
+    setPickedValue(el.destination, value);
   } else if (target.kind === "waypoint" && target.input) {
-    target.input.value = value;
+    setPickedValue(target.input, value);
   }
   clearPick();
   renderPickedPoints();
+  updatePlanAvailability();
 }
 
 // ---------------------------------------------------------------- 経由地
