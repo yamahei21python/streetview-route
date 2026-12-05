@@ -85,6 +85,7 @@ ALLOWED_BODY_KEYS = {
     "travelMode",
     "polylineQuality",
     "trafficModel",
+    "routingPreference",
 }
 
 
@@ -153,7 +154,32 @@ def test_compute_route_builds_route_geometry() -> None:
     ]
     assert body["travelMode"] == "DRIVE"
     assert body["polylineQuality"] == "HIGH_QUALITY"
-    assert body["trafficModel"] == "BEST_GUESS"  # トップレベル
+    # BEST_GUESS は TRAFFIC_AWARE_OPTIMAL とセットでしか受け付けられない
+    assert body["routingPreference"] == "TRAFFIC_AWARE_OPTIMAL"
+    assert body["trafficModel"] == "BEST_GUESS"
+
+
+def test_compute_route_drive_traffic_free_sends_no_traffic_model() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_routes_payload())
+
+    with _client(httpx.MockTransport(handler)) as client:
+        routes = RoutesClientImpl(_geo(), client=client, key="test-key")
+        routes.compute_route(
+            Place(label="a", lat=35.0, lng=139.0),
+            Place(label="b", lat=35.01, lng=139.01),
+            [],
+            "DRIVE",
+            "TRAFFIC_FREE",
+        )
+
+    body = bodies[0]
+    # TRAFFIC_FREE は Routes API の値ではない。TRAFFIC_UNAWARE 既定で送らない
+    assert "trafficModel" not in body
+    assert "routingPreference" not in body
 
 
 def test_compute_route_walk_has_no_traffic_model() -> None:

@@ -465,7 +465,13 @@ def _handle_plan_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, BudgetExceeded):
         return HTTPException(status_code=409, detail=f"画像予算を超える: {exc}")
-    if isinstance(exc, (RouteError, StreetViewError, ProviderError)):
+    if isinstance(exc, RouteError):
+        # 上流 API のメッセージを捨てない（"HTTP 502" だけでは原因が分からない）
+        detail = str(exc)
+        if exc.detail:
+            detail = f"{detail}: {exc.detail[:300]}"
+        return HTTPException(status_code=502, detail=detail)
+    if isinstance(exc, (StreetViewError, ProviderError)):
         return HTTPException(status_code=502, detail=str(exc))
     if isinstance(exc, StorageError):
         return HTTPException(status_code=500, detail=str(exc))

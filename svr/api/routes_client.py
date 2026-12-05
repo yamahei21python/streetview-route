@@ -249,9 +249,13 @@ class RoutesClientImpl:
             body["intermediates"] = [
                 {**self._location(p), "via": True} for p in intermediates
             ]
-        if travel_mode == "DRIVE":
-            # trafficModel はトップレベル。duration にだけ効き、WALK では API が受け付けない。
-            body["trafficModel"] = traffic_model
+        if travel_mode == "DRIVE" and traffic_model == "BEST_GUESS":
+            # trafficModel は routingPreference=TRAFFIC_AWARE_OPTIMAL のときだけ受け付けられる。
+            # （素で trafficModel を送ると 400 INVALID_ARGUMENT）
+            # TRAFFIC_FREE は送らない: 既定 TRAFFIC_UNAWARE は交通情報を使わず polyline が
+            # 決定的になるので、cache key と実際の応答が一致する。
+            body["routingPreference"] = "TRAFFIC_AWARE_OPTIMAL"
+            body["trafficModel"] = "BEST_GUESS"
         return body
 
     # ------------------------------------------------------------ response
