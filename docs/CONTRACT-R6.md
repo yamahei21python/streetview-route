@@ -36,7 +36,7 @@
 
 **C1. provider 抽象**（新規 `streetview_route/providers/`）
 - `base.py`: `ImageSource` Protocol（`provider_id: str`、`license_id: str`、`attribution_for(hit) -> str`、`plan_probes(route, points) -> list[PanoHit | None]`、`image_ref(point, hit, heading_deg) -> ImageRef`、`pricing_view() -> dict`）。失敗は `streetview_route/{domain,planning,infra}/errors.py` の既存語彙（`ProviderError` を追加して `RouteError`/`ImageError` とは区別する）
-- `google_static.py`: 既存 `streetview_route/providers/streetview_client.py` を **そのまま**後ろに回す（挙動・URL・課金语义を変えない）。`attribution_for` は `"Google Maps"`（`docs/CONTRACT-R5.md`）
+- `google_static.py`: 既存 `streetview_route/providers/streetview.py` を **そのまま**後ろに回す（挙動・URL・課金语义を変えない）。`attribution_for` は `"Google Maps"`（`docs/CONTRACT-R5.md`）
 - `mapillary.py`: token は環境変数 `SVR_MAPILLARY_TOKEN`（**暗黙のフォールバックを作らない**）。`plan_probes` は **route bbox を 1 回**叩いて (`fields=id,computed_geometry,compass_angle,captured_at,is_pano,camera_type,width,height,thumb_1024_url,creator`) → ローカルで各 sample に最近傍一致。**距離が `providers.mapillary.max_match_m`（既定 50）を超えたら穴**。bbox が 0.01 平方度を超える場合は **分割して merge**（分割数は config の `providers.mapillary.max_bbox_splits`、既定 4。超でたら `ProviderError`）
 - `image_ref` は `thumb_1024_url`（クロップしない）+ `display_url`（embed）+ `compass_angle` を保持。**画像 bytes を取得しない経路を許す**（保存しないモード）
 

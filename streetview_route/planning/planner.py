@@ -603,7 +603,9 @@ class Planner:
             total_distance_m=cumulative[-1],
             traffic_model="",
         )
-        sub_density = replace(density, interval_m=interval)
+        # 穴を詰めるときは「この間隔で置く」を優先する。target_images を残すと
+        # sampler が枚数合わせで interval を再計算し、半減が効かない。
+        sub_density = replace(density, interval_m=interval, target_images=0)
         proposed = self._sample_builder(sub_route, sub_density, self._geo)
 
         existing_distances = [s.distance_m for s in existing]

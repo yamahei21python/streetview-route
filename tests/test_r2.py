@@ -55,6 +55,9 @@ def test_key_and_url() -> None:
     )
     with pytest.raises(ConfigError):
         uploader.key("../escape", "x.jpg")
+    for bad in ("../x.jpg", "images/../../x.jpg", ""):
+        with pytest.raises(ConfigError):
+            uploader.key("a/b", bad)
 
 
 def test_put_builds_wrangler_command(tmp_path: Path) -> None:

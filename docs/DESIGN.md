@@ -40,7 +40,7 @@ streetview-route/                     git repo (main)。out/ と .env は管理�
   svr/
     config.py                         完成。既定値を作らない。null を 0 にしない。禁止値拒绝
     core/ types.py errors.py geo.py sampler.py budget_guard.py store.py planner.py estimate.py   完成
-    api/ routes_client.py streetview_client.py env.py                                          完成
+    providers/ routes.py streetview.py / infra/env.py                                          完成
   static/index.html, static/app.js, app.py   M2 実装済。app.py は Vercel API 兼用
   viewer/                                 計画 UI（住所/地図クリック + OSM 地図 + 見積）。Pages にデプロイ済
   viewer/functions/                       Basic Auth / R2 プロキシ / 計画 API プロキシ
@@ -214,7 +214,7 @@ cache key に使う字段（`streetview_route/{domain,planning,infra}/store.py` 
 | 部分 | 状態 |
 |---|---|
 | `streetview_route/{domain,planning,infra}/` types・errors・geo・sampler・budget_guard・store・planner・estimate | 実装 + test 済 |
-| `streetview_route/providers/` routes_client・streetview_client・env | 実装 + test 済（`httpx.MockTransport` のみ。実 API 未接続） |
+| `streetview_route/providers/{routes,streetview}.py` / `infra/env.py` | 実装 + test 済（`httpx.MockTransport` のみ。実 API 未接続） |
 | `streetview_route/config.py` | 実装 + test 済（本物の `config.yaml` が読める） |
 | `scripts/gcp_setup.sh` / `docs/gcp-setup.md` | 完成（`--dry-run` で gcloud 実行ゼロを確認） |
 | `streetview_route/apps/cli/bench/verify_apis.py` | 完成。key 無しで exit 2 まで確認。**実 API 検査は未実施**（key が無い） |

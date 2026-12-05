@@ -225,6 +225,18 @@ def test_plan_with_real_units_yields_ok_and_urls(tmp_path) -> None:
     assert harness.calls["metadata"] == len(result.samples)
 
 
+def _strip_key(url: str | None) -> str | None:
+    if not url:
+        return url
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "key"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
+
+
 def test_second_plan_is_cache_hit_with_no_http(tmp_path) -> None:
     harness = Harness(tmp_path)
     first = _plan(harness)
@@ -251,8 +263,10 @@ def test_second_plan_is_cache_hit_with_no_http(tmp_path) -> None:
     assert harness.calls["routes"] == routes_calls
     assert harness.calls["metadata"] == metadata_calls
     assert second.estimated_images == first.estimated_images
+    # cache には key= を残さない（server key を Blob に書かない）
+    assert all("key=" not in (s.image_url or "") for s in second.samples)
     assert [s.image_url for s in second.samples] == [
-        s.image_url for s in first.samples
+        _strip_key(s.image_url) for s in first.samples
     ]
 
 
@@ -278,8 +292,10 @@ def test_traffic_model_does_not_split_plan_cache(tmp_path) -> None:
     assert best.calls["routes"] == 0
     assert best.calls["metadata"] == 0
     assert second.estimated_images == first.estimated_images
+    # cache には key= を残さない（server key を Blob に書かない）
+    assert all("key=" not in (s.image_url or "") for s in second.samples)
     assert [s.image_url for s in second.samples] == [
-        s.image_url for s in first.samples
+        _strip_key(s.image_url) for s in first.samples
     ]
 
 

@@ -209,6 +209,24 @@ def test_plan_roundtrip(tmp_path: Path) -> None:
     assert loaded == plan
 
 
+def test_plan_cache_drops_api_key_from_image_url(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    key = _key(store)
+    plan = _plan()
+    plan.samples[0].image_url = (
+        "https://maps.googleapis.com/maps/api/streetview?pano=p&key=SECRET&heading=10"
+    )
+
+    store.save_plan(key, plan)
+    loaded = store.load_plan(key)
+
+    assert loaded is not None
+    url = loaded.samples[0].image_url or ""
+    assert "SECRET" not in url
+    assert "key=" not in url
+    assert "pano=p" in url and "heading=10" in url
+
+
 def test_plan_key_ignores_pano_id(tmp_path: Path) -> None:
     store = _store(tmp_path)
     key = _key(store)

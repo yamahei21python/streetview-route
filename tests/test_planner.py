@@ -410,6 +410,23 @@ def test_hole_is_covered_by_one_retry() -> None:
     assert len(routes.probe_calls) == len(set(routes.probe_calls))
 
 
+def test_hole_retry_resamples_in_interval_mode() -> None:
+    seen: list[DensityConfig] = []
+
+    def builder(route, density, geo):
+        seen.append(density)
+        return half_offset_samples(route, density, geo)
+
+    planner, _, _, _ = build(probe_window, sample_builder=builder)
+    result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
+
+    assert result.rounds_used == 1
+    retry = seen[1]
+    # 枚数指定のままだと sampler が interval を再計算して半減が効かない
+    assert retry.target_images == 0
+    assert retry.interval_m < DENSITY.interval_m
+
+
 def test_hole_retry_is_capped_and_keeps_reasons() -> None:
     planner, routes, _, _ = build(probe_none)
     result = planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)

@@ -279,24 +279,32 @@ def _dedupe(candidates: list[_Candidate]) -> list[_Candidate]:
     return kept
 
 
+def _even_pick(items: list[_Candidate], keep: int) -> list[_Candidate]:
+    """距離順のまま等間隔に keep 個選ぶ。keep=1 は中央。"""
+    if keep <= 0:
+        return []
+    if keep == 1:
+        return [items[len(items) // 2]]
+    if keep >= len(items):
+        return list(items)
+    last = len(items) - 1
+    idxs = sorted({round(i * last / (keep - 1)) for i in range(keep)})
+    return [items[i] for i in idxs]
+
+
 def _thin(candidates: list[_Candidate], max_images: int) -> list[_Candidate]:
+    """max_images はハード上限。maneuver も超えるなら間引く。"""
     if len(candidates) <= max_images:
         return candidates
 
     maneuvers = [c for c in candidates if c.kind == "maneuver"]
     intervals = [c for c in candidates if c.kind == "interval"]
-    keep = max(0, max_images - len(maneuvers))
+    if len(maneuvers) >= max_images:
+        return _even_pick(maneuvers, max_images)
+    keep = max_images - len(maneuvers)
     if keep >= len(intervals):
         return candidates
-    if keep == 0:
-        selected: list[_Candidate] = []
-    elif keep == 1:
-        selected = [intervals[len(intervals) // 2]]
-    else:
-        last = len(intervals) - 1
-        idxs = sorted({round(i * last / (keep - 1)) for i in range(keep)})
-        selected = [intervals[i] for i in idxs]
-    return maneuvers + selected
+    return maneuvers + _even_pick(intervals, keep)
 
 
 def _concat_legs(plans: list[_LegPlan]) -> tuple[list[Point], list[float]]:

@@ -1,6 +1,6 @@
 """Google Static Street View を既存クライアントの後ろに回すだけの provider。
 
-URL・params・課金の予約/記録语义は `svr/api/streetview_client.py` のまま変えない。
+URL・params・課金の予約/記録语义は `streetview_route/providers/streetview.py` のまま変えない。
 ここは `probe_image_availability` / `build_image_url` を呼ぶだけ（duck typing）。
 """
 from __future__ import annotations

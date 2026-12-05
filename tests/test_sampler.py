@@ -413,3 +413,15 @@ def test_curvature_adapt_densifies_only_the_corner() -> None:
     assert near_corner, "コーナー付近に点が無い"
     assert far_from_corner, "直線部に点が無い"
     assert min(near_corner) < min(far_from_corner) - 20.0
+
+
+def test_thin_keeps_hard_cap_even_with_many_maneuvers() -> None:
+    from streetview_route.domain.sampler import _Candidate, _thin
+
+    candidates = [
+        _Candidate(distance_m=float(i * 10), point=(0.0, 0.0), heading_deg=0.0, kind="maneuver")
+        for i in range(5)
+    ]
+    thinned = _thin(candidates, 3)
+    assert len(thinned) == 3
+    assert [c.distance_m for c in thinned] == [0.0, 20.0, 40.0]

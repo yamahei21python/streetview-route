@@ -89,7 +89,10 @@ class R2Uploader:
         run = run.strip("/")
         if not run or ".." in run.split("/"):
             raise ConfigError(f"run 名が不正: {run!r}")
-        return f"runs/{run}/{relative.lstrip('/')}"
+        cleaned = relative.strip("/")
+        if not cleaned or ".." in cleaned.split("/"):
+            raise ConfigError(f"相対パスが不正: {relative!r}")
+        return f"runs/{run}/{cleaned}"
 
     def put(self, key: str, path: Path, content_type: str) -> str:
         if not path.is_file():

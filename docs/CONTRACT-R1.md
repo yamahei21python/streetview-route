@@ -30,8 +30,8 @@ plan 生成中に `guard.record("image")` を呼ぶと、画像 1 枚も取得�
 ## R1-4 統合テスト（新規 1 ファイル）
 `tests/test_integration_local.py`
 
-- 実 `svr.core.geo.GeoMathImpl`、実 `svr.core.sampler.build_samples`、実 `svr.core.budget_guard.BudgetGuard`、実 `svr.core.store.PlanStore`（`tmp_path` の local backend）を使う
-- `svr.api.routes_client.RoutesClientImpl` と `svr.api.streetview_client.StreetViewClientImpl` は `httpx.MockTransport` に合成 JSON を入れた状態（実ネットワーク禁止）
+- 実 `streetview_route.domain.geo.GeoMathImpl`、実 `streetview_route.domain.sampler.build_samples`、実 `streetview_route.infra.budget.BudgetGuard`、実 `streetview_route.infra.store.PlanStore`（`tmp_path` の local backend）を使う
+- `streetview_route.providers.routes.RoutesClientImpl` と `streetview_route.providers.streetview.StreetViewClientImpl` は `httpx.MockTransport` に合成 JSON を入れた状態（実ネットワーク禁止）
 - 合成 JSON は fixture ファイルではなく test 内に置く（`computeRoutes` の応答 shape は `docs/CONTRACT.md` の FIELD_MASK 準拠。 polyline は test 内でエンコードして作る）
 - 検証する流れ:
   1. `plan()` が `estimated_images > 0` の `PlanResult` を返す（`status == "ok"` に `image_url` が入る）

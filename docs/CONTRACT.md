@@ -18,11 +18,11 @@
 |---|---|
 | U-geo | `streetview_route/{domain,planning,infra}/geo.py`, `tests/test_geo.py` |
 | U-sampler | `streetview_route/{domain,planning,infra}/sampler.py`, `tests/test_sampler.py` |
-| U-clients | `streetview_route/providers/routes_client.py`, `streetview_route/providers/streetview_client.py`, `tests/test_clients.py` |
+| U-clients | `streetview_route/providers/routes.py`, `streetview_route/providers/streetview.py`, `tests/test_clients.py` |
 | U-guard | `streetview_route/{domain,planning,infra}/budget_guard.py`, `streetview_route/{domain,planning,infra}/store.py`, `tests/test_guard_store.py` |
 | U-planner | `streetview_route/{domain,planning,infra}/planner.py`, `tests/test_planner.py` |
 
-import 経路: `from svr.core.types import ...`, `from svr.core.errors import ...`, `from svr.core.geo import GeoMathImpl` 等。リポジトリ直下に package `svr/` がある前提（editable install 済、または `PYTHONPATH=.`）。
+import 経路: `from streetview_route.domain.types import ...`, `from streetview_route.domain.errors import ...`, `from streetview_route.domain.geo import GeoMathImpl` 等。リポジトリ直下に package `streetview_route/` がある前提。
 
 ## U-geo: `streetview_route/{domain,planning,infra}/geo.py`
 `class GeoMathImpl` として `types.GeoMath` のメソッドを実装。
@@ -39,9 +39,9 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
 決定的アルゴリズム（順序を変えない）:
 1. leg ごとに maneuver_points を必ず含める（`kind="maneuver"`）。同じ点は 1 回だけ（1e-6 度未満の距離は同一視）
 2. 残りを `interval_m` で補間（`kind="interval"`）。leg 境界を跨がない（leg 内で距離を進む）
-3. 枚数が `target_images` を超えるなら、間隔を**広げて**目標に寄せる（maneuver 点を除外して目標を達成しない）。`interval` は `min_interval_m` 以上
-4. 枚数が目標未満で `min_interval_m` まで詰められる場合は、間隔を下げて目標に寄せる（下限割れしない）
-5. `max_images` はハード上限。超えるなら interval 点のみ均等間引き（maneuver 点は落とさない）
+3. 枚数が `target_images` を超えるなら、間隔を**広げて**目標に寄せる（maneuver 点を除外して目標を達成しない）。`min_interval_m` は打ち切り下限にしない（`docs/DENSITY.md`）
+4. 枚数が目標未満なら探索下限 `0.5 m` まで間隔を下げて目標に寄せる
+5. `max_images` はハード上限。超えるなら等間引きする（maneuver だけで超える場合も maneuver を間引く）
 6. 全点を沿い距離で整列し `index` を 0..n-1 で振る
 7. `heading_deg` は route 進行方向: 連結 polyline の**その地点を含む区間の方位**（局所接線）。急カーブで壁を向かない。
    次サンプルへの弦は使わない（コーナーで道路をショートカットし、壁を向くため）。決められない退化時のみ、候補の局所区間方位に落とす
@@ -50,14 +50,14 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
 テスト: 合成 polyline（単純な直線・L 字・穴の出る長い leg）で、枚数制御・maneuver 保持・間隔上下限・整列・重複排除・heading を検証。
 
 ## U-clients: `streetview_route/providers/*`
-- `routes_client.py`: `class RoutesClientImpl`。`POST https://routes.googleapis.com/directions/v2:computeRoutes`
+- `routes.py`: `class RoutesClientImpl`。`POST https://routes.googleapis.com/directions/v2:computeRoutes`
   - header `X-Goog-Api-Key`, `X-Goog-FieldMask`, `Content-Type: application/json`
   - body: `origin` / `destination` は座標があれば `{"location":{"latLng":{"latitude":..,"longitude":..}}}`、無ければ `{"address":"..."}`（`Place` どちらか 1 つだけ使う。両方ある場合は latLng を優先）。`intermediates`（最大 5、超過は `ValueError`）、`travelMode`（`WALK`|`DRIVE`）、`DRIVE` のとき `drivingOptions: {"trafficModel": <TRAFFIC_FREE|BEST_GUESS>}`
   - FieldMask: `routes.legs.polyline.encodedPolyline`, `routes.legs.distanceMeters`, `routes.legs.steps.distanceMeters`, `routes.legs.steps.navigationPoints`, `routes.distanceMeters` — **M1 の実応答で確定する前提**なので、mask をモジュール定数 `FIELD_MASK` に集約し、応答に無いキーを要求して失敗したら `RouteError` にレスポンスの一部を含める
   - 応答 → `RouteGeometry`（`legs[].points` は U-geo で復号、`maneuver_points` は step 境界の点）。**フィールド名が見つからない場合 `RouteError`（黙って空にしない）**
   - 送信は注入可能な `httpx.Client`（デフォルト生成、テストでは `MockTransport` を渡す）
   - 429 / 5xx は `RouteError`（`retry_after_s` を持つ）
-- `streetview_client.py`: `class StreetViewClientImpl`
+- `streetview.py`: `class StreetViewClientImpl`
   - `probe_image_availability(lat, lng, params)`: `GET https://maps.googleapis.com/maps/api/streetview/metadata?location=lat,lng&radius=<params.radius_m>&source=<params.source>` → `ProbeResult`。`status == "ZERO_RESULTS"` は `found=False`（例外にしない。これは正常な「無い」）。`status == "REQUEST_DENIED"` 等は `StreetViewError`
   - `build_image_url(sample, params)`: `GET https://maps.googleapis.com/maps/api/streetview` に `pano=<sample.pano_id>`（無ければ `location=lat,lng`）、`size`, `fov`, `pitch`, `radius`, `source`, `heading=<sample.heading_deg>`, `return_error_code=true`。**fetch しない。URL を返すだけ**
   - key は `SVR_SERVER_KEY` から読むが、**文字列リテラルに埋め込まない**（env 読み取り関数経由。無ければ `MissingKeyError`）
@@ -77,9 +77,9 @@ import 経路: `from svr.core.types import ...`, `from svr.core.errors import ..
   2. `build_samples(...)`
   3. 各 sample に **無料 metadata probe**（store の probe cache を使う。同じ点は 1 回だけ）→ `pano_id`, `pano_lat/lng`, `captured_date`, `offset_m = geo.distance_m(sample, pano)`
   4. 穴定義: `found == False` または `offset_m > params.radius_m` → `status="hole"`, `skip_reason` に理由を書く
-  5. 穴が 1 つ以上あり `rounds_used < density.hole_retry_rounds` なら、**穴のある leg だけ**間隔を半分（下限 `min_interval_m`）にしてその leg を再サンプルし、新しい点だけを probe。これを `hole_retry_rounds` まで。以降は穴を `status="hole"` のまま受け入れる
+  5. 穴が 1 つ以上あり `rounds_used < density.hole_retry_rounds` なら、**穴のある leg だけ**間隔を半分（下限 `0.5 m`、枚数指定は解除して interval 指定に切替）にしてその leg を再サンプルし、新しい点だけを probe。これを `hole_retry_rounds` まで。以降は穴を `status="hole"` のまま受け入れる
   6. `pano_id` 重複除去: 沿い距離で最初の 1 残を残し、他は `status="duplicate"`
-  7. `estimated_images = 件数(status == "ok")`。**画像 fetch はしない**（URL 組み立ても `guard` を通した場合だけ: `build_image_url` を呼び `image_url` に載せる。ここで `guard.record("image")`）
+  7. `estimated_images = 件数(status == "ok")`。**画像 fetch はしない**（URL 組み立ても `guard` を通した場合だけ: `build_image_url` を呼び `image_url` に載せる。`record` は実取得側だけが呼ぶ）
   8. `warnings` に「穴が N 箇所」「目標枚数に到達せず間隔を X m にした」「max_images で間引いた」等を文章で入れる
 - テスト: fake RoutesClient（合成 `RouteGeometry` を返す）と fake probe で、穴適応・重複除去・目標枚数・cache Hit・予算超過時の `BudgetExceeded` を検証。ネットワークなし。
 

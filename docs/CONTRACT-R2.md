@@ -6,7 +6,7 @@
 - `streetview_route/{domain,planning,infra}/planner.py` の `Planner.plan(...)` は `PlanResult` を返す。**画像を取得しない**（`image_url` は URL 文字列だけ。課金は実取得時）
 - `streetview_route/{domain,planning,infra}/budget_guard.py` の `BudgetGuard`（`check_and_raise(kind, n)` / `record(kind, n)` / `used` / `remaining`）
 - `streetview_route/{domain,planning,infra}/store.py` の `PlanStore`（local backend: `<root>/plans|probes/<key>.json`）
-- `streetview_route/providers/routes_client.py` の `RoutesClientImpl(geo=...)`、`streetview_route/providers/streetview_client.py` の `StreetViewClientImpl`、`streetview_route/{domain,planning,infra}/env.py` の `require_env`
+- `streetview_route/providers/routes.py` の `RoutesClientImpl(geo=...)`、`streetview_route/providers/streetview.py` の `StreetViewClientImpl`、`streetview_route/{domain,planning,infra}/env.py` の `require_env`
 - `streetview_route/{domain,planning,infra}/geo.py` の `GeoMathImpl`
 - config は `config.yaml` に集約（コードにハードコードしない）。`pricing.*` は `null` 可 → 見積では「単価不明」として出す（0 円として化かない）
 

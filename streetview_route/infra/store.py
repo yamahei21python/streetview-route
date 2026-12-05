@@ -13,6 +13,7 @@ import json
 import re
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from typing import Any, Mapping, Protocol, Sequence
 
 import httpx
@@ -289,6 +290,23 @@ def _assert_key(key: str) -> None:
 # ---------------------------------------------------------------- encode
 
 
+def _strip_key(url: str | None) -> str | None:
+    """保存用 URL から API key を落とす。
+
+    plan cache / Vercel Blob に server key を残さない。画像取得時は
+    呼び出し側が（ローカルの plan.json などから）改めて key を付ける。
+    """
+    if not url:
+        return url
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "key"]
+    if len(pairs) == len(parse_qsl(parts.query, keep_blank_values=True)):
+        return url
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs, safe=","), parts.fragment))
+
+
 def _encode_plan(result: PlanResult) -> dict[str, Any]:
     route = result.route
     return {
@@ -308,7 +326,10 @@ def _encode_plan(result: PlanResult) -> dict[str, Any]:
                 "total_distance_m": route.total_distance_m,
                 "traffic_model": route.traffic_model,
             },
-            "samples": [asdict(s) for s in result.samples],
+            "samples": [
+                {**asdict(s), "image_url": _strip_key(s.image_url)}
+                for s in result.samples
+            ],
             "density": asdict(result.density),
             "rounds_used": result.rounds_used,
             "estimated_images": result.estimated_images,
