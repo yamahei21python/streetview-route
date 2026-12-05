@@ -43,19 +43,21 @@
     </label>
   </div>
 
-  <div class="waypoints">
-    <p class="hint">経由地（任意・最大 5）</p>
-    <div id="waypoint-rows"></div>
-    <button id="add-waypoint" type="button" class="ghost">経由地を追加</button>
-  </div>
-
   <div class="pick-actions">
     <button id="pick-origin" type="button" class="ghost">開始を地図で指定</button>
-    <button id="pick-waypoint" type="button" class="ghost">経由地を地図で指定</button>
     <button id="pick-destination" type="button" class="ghost">終点を地図で指定</button>
     <button id="audit-auto" type="button" class="ghost toggle" aria-pressed="true">道幅も取得</button>
     <span id="pick-hint" class="hint"></span>
   </div>
+
+  <details class="waypoints">
+    <summary>経由地（任意・最大 5）</summary>
+    <div id="waypoint-rows"></div>
+    <div class="waypoint-actions">
+      <button id="add-waypoint" type="button" class="ghost">経由地を追加</button>
+      <button id="pick-waypoint" type="button" class="ghost">経由地を地図で指定</button>
+    </div>
+  </details>
 
   <div class="planner-actions action-row">
     <button id="plan" type="button" disabled>計画</button>

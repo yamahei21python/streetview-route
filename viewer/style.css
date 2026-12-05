@@ -440,3 +440,23 @@ label:has(input:disabled) {
   color: #9aa0a6;
   font-weight: 400;
 }
+
+/* 経由地は折りたたむ */
+.waypoints {
+  margin-top: 10px;
+}
+.waypoints > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 0;
+}
+.waypoints[open] > summary {
+  color: var(--text);
+}
+.waypoint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
