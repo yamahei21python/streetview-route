@@ -200,10 +200,14 @@ function renderPlanResult(plan, estimate) {
   const holes = estimate.holes || [];
   const requested =
     currentDensityMode() === "count" ? Number(el.targetImages.value) : null;
+  const failed = counts.failed || 0;
   const rows = [
     ["撮像点", num(plan.estimated_images, " 枚")],
     ["距離", num(route.total_distance_m, " m")],
-    [
+  ];
+  // 正常時は内訳を出さない。穴・重複・失敗があるときだけ理由を見せる。
+  if ((counts.hole || 0) > 0 || (counts.duplicate || 0) > 0 || failed > 0) {
+    rows.push([
       "内訳",
       "ok=" +
         (counts.ok || 0) +
@@ -211,9 +215,11 @@ function renderPlanResult(plan, estimate) {
         (counts.hole || 0) +
         " / duplicate=" +
         (counts.duplicate || 0),
-    ],
-    ["穴", num(holes.length, " 箇所")],
-  ];
+    ]);
+  }
+  if (holes.length > 0) {
+    rows.push(["穴", num(holes.length, " 箇所")]);
+  }
 
   el.planResult.innerHTML = "";
   const dl = document.createElement("dl");
