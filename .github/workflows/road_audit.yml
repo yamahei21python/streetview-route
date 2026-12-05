@@ -1,0 +1,45 @@
+name: road-audit
+
+run-name: road-audit ${{ inputs.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "run id (gh-...)"
+        required: true
+        type: string
+      items:
+        description: "JSON array of {seq,pano_id,heading_deg,lat,lng}"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AUDIT_RUN: ${{ inputs.run_id }}
+      AUDIT_ITEMS: ${{ inputs.items }}
+      STORE_URL: ${{ secrets.STORE_URL }}
+      STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SVR_ENV: ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 開発中は feature ブランチのコードを使う。main へ統合したら ref を外す。
+          ref: feature/road-cv
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install numpy pillow
+      - name: Compute widths
+        run: python -m streetview_route road-audit-run
