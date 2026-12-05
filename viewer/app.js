@@ -773,6 +773,15 @@ function planRequestBody() {
   };
 }
 
+function renderAcquireCountdown() {
+  if (!state.ghStartedAt) return;
+  const elapsed = Math.max(0, (Date.now() - state.ghStartedAt) / 1000);
+  const remaining = Math.max(0, state.ghEstimateSec - elapsed);
+  const timing =
+    remaining > 0 ? " ・ 残り約 " + formatDuration(remaining) : " ・ まもなく完了";
+  el.acquireStatus.textContent = "起動中" + timing;
+}
+
 async function acquireViaGithub() {
   const plan = state.lastPlan;
   if (!plan) return;
@@ -833,6 +842,8 @@ async function acquireViaGithub() {
   el.acquireResults.innerHTML = "";
   el.downloadZip.disabled = true;
 
+  const ticker = setInterval(renderAcquireCountdown, 1000);
+  renderAcquireCountdown();
   const deadline = Date.now() + 20 * 60 * 1000;
   while (Date.now() < deadline) {
     await new Promise(function (resolve) {
@@ -855,20 +866,9 @@ async function acquireViaGithub() {
         state.ghStartedAt = created;
       }
     }
-    const elapsed = Math.max(0, (Date.now() - state.ghStartedAt) / 1000);
-    const remaining = Math.max(0, state.ghEstimateSec - elapsed);
-    const timing =
-      status.status === "completed"
-        ? ""
-        : remaining > 0
-        ? " ・ 残り約 " + formatDuration(remaining)
-        : " ・ まもなく完了";
-    el.acquireStatus.textContent =
-      "GitHub: " +
-      status.status +
-      (status.conclusion ? " / " + status.conclusion : "") +
-      timing;
+    if (status.status !== "completed") renderAcquireCountdown();
     if (status.status === "completed") {
+      clearInterval(ticker);
       if (status.conclusion !== "success") {
         el.acquireStatus.textContent =
           "GitHub Actions 失敗（" + (status.html_url || "ログを確認") + "）";
@@ -886,6 +886,7 @@ async function acquireViaGithub() {
       return;
     }
   }
+  clearInterval(ticker);
   el.acquireStatus.textContent = "タイムアウト（" + state.run + "）";
   el.acquire.disabled = false;
   el.acquireGh.disabled = false;
