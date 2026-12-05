@@ -328,7 +328,7 @@ function drawPlan(plan) {
   const samples = (plan.samples || []).filter(function (sample) {
     return sample.lat !== null && sample.lng !== null;
   });
-  samples.forEach(function (sample, position) {
+  samples.forEach(function (sample) {
     const color =
       sample.status === "ok"
         ? "#188038"
@@ -336,17 +336,13 @@ function drawPlan(plan) {
         ? "#d93025"
         : "#9aa0a6";
     const label = String(sample.seq).padStart(4, "0");
-    const isEdge = position === 0 || position === samples.length - 1;
     L.circleMarker([sample.lat, sample.lng], {
       radius: 5,
       color: color,
       fillColor: color,
       fillOpacity: 0.85,
     })
-      .bindTooltip(label + " / " + sample.status, {
-        permanent: isEdge,
-        direction: "top",
-      })
+      .bindTooltip(label + " / " + sample.status, { direction: "top" })
       .addTo(state.planLayer);
   });
 
