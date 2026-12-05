@@ -191,3 +191,55 @@ def test_acquire_sends_image_params_and_reports_publish_failure(
         assert errors == []
     finally:
         page.close()
+
+
+MANIFEST = {
+    "items": [
+        {"seq": 0, "status": "saved", "r2_key": "runs/r/images/0000.jpg"},
+        {"seq": 1, "status": "saved", "r2_key": "runs/r/images/0001.jpg"},
+        {"seq": 2, "status": "saved", "r2_key": "runs/r/images/0002.jpg"},
+        {"seq": 3, "status": "saved", "r2_key": "runs/r/images/0003.jpg"},
+    ]
+}
+
+AUDIT = {
+    "items": [
+        {"seq": 0, "width": {"width_m": 9.2, "confidence": 0.8}},
+        {"seq": 1, "width": {"width_m": 3.2, "confidence": 0.7}},
+        {"seq": 2, "width": {"width_m": 1.8, "confidence": 0.6}},
+    ]
+}
+
+
+def test_width_badges_and_summary(browser, viewer_url: str) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.route("https://unpkg.com/**", lambda route: route.abort())
+    page.route("https://cdnjs.cloudflare.com/**", lambda route: route.abort())
+    page.route(
+        "**/r2/runs/*/manifest.json",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(MANIFEST)
+        ),
+    )
+    page.route(
+        "**/r2/runs/*/road_audit.json",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(AUDIT)
+        ),
+    )
+    try:
+        page.goto(viewer_url + "?run=gh-test", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_selector("#acquire-results .acquire-card", timeout=15000)
+        page.wait_for_timeout(500)
+        labels = page.locator(".width-label").all_inner_texts()
+        assert labels == ["9.2m", "3.2m", "1.8m", "—"]
+        assert page.locator(".width-warn").count() == 2  # 3.2 と 1.8
+        summary = page.inner_text("#acquire-width-summary")
+        assert "1.8〜9.2m" in summary
+        assert "要目視確認" in summary
+        assert not page.is_disabled("#download-zip")  # 4枚すべて揃っている
+        assert errors == []
+    finally:
+        page.close()

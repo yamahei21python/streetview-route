@@ -105,3 +105,24 @@ def test_march_skips_off_route_panos() -> None:
         config=MarchConfig(total_m=200.0, interval_m=50.0, target_images=5, off_route_max_m=30.0),
     )
     assert [s for s in result.samples if s.status == "ok"] == []
+
+
+def test_march_stops_at_target() -> None:
+    result = march(
+        point_at=point_at,
+        probe=grid_probe(10.0),
+        project=project,
+        config=MarchConfig(total_m=600.0, interval_m=50.0, target_images=3),
+    )
+    assert result.stopped_by == "target"
+    assert len([s for s in result.samples if s.status == "ok"]) == 3
+
+
+def test_march_stops_at_max_steps() -> None:
+    result = march(
+        point_at=point_at,
+        probe=grid_probe(1.0),
+        project=project,
+        config=MarchConfig(total_m=10_000.0, interval_m=1.0, target_images=0, max_steps=5),
+    )
+    assert result.stopped_by == "max_steps"

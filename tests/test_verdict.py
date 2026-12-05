@@ -49,3 +49,31 @@ def test_route_worst_and_counts() -> None:
     assert result["counts"]["blocked"] == 1
     assert result["blocked"] == [1]
     assert result["narrowest_m"] == 1.8
+
+
+def test_width_equal_to_vehicle_is_caution_boundary() -> None:
+    """幅 == 車幅 は「通れるが余裕0」。blocked ではなく caution。"""
+    result = judge_sample(TRUCK.width_m, None, vehicle=TRUCK)
+    assert result["risk"] == "caution"
+    assert result["side_margin_m"] == 0.0
+
+
+def test_margin_exactly_threshold_is_pass() -> None:
+    result = judge_sample(TRUCK.width_m + 0.5, None, vehicle=TRUCK, margin_m=0.5)
+    assert result["risk"] == "pass"
+
+
+def test_height_equal_is_caution_boundary() -> None:
+    result = judge_sample(6.0, TRUCK.height_m, vehicle=TRUCK, margin_m=0.5)
+    assert result["risk"] == "caution"
+
+
+def test_route_all_unknown_currently_falls_back_to_pass() -> None:
+    """現状の記録: unknown だけのルートは pass になる（安全側ではない）。
+
+    仕様変更（unknown を残す）は別 PR。ここでは現状を固定して回帰を検知する。
+    """
+    result = judge_route(
+        [{"seq": 0, "width": {"width_m": None}, "overhead": {}}], TRUCK
+    )
+    assert result["risk"] == "pass"
