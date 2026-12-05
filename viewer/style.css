@@ -398,8 +398,8 @@ button:disabled {
 
 /* 計画/取得/ZIP は同じ大きさの箱に揃える */
 .action-row button {
-  flex: 0 0 320px;
-  width: 320px;
+  flex: 0 0 180px;
+  width: 180px;
   height: 40px;
   box-sizing: border-box;
   white-space: nowrap;

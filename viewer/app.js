@@ -921,7 +921,7 @@ async function submitPlan() {
     el.planError.textContent = String(err.message || err);
     el.planError.hidden = false;
   } finally {
-    el.planButton.textContent = "計画（見積）";
+    el.planButton.textContent = "計画";
     updatePlanAvailability();
   }
 }
