@@ -133,6 +133,29 @@ def _manifest(dest: Path) -> dict:
 # ---------------------------------------------------------------- 成功
 
 
+def test_acquire_signs_google_url_at_fetch_time(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SVR_SERVER_KEY", "server-key")
+    url = "https://maps.googleapis.com/maps/api/streetview?pano=p&size=640x640&heading=10"
+    plan = _plan([_sample(0, url=url)])
+    images = _Images(
+        {
+            # key は付いた状態で飛ぶ（plan.json 側は keyless）
+            url + "&key=server-key": httpx.Response(200, content=b"one"),
+        }
+    )
+
+    acquire(
+        plan,
+        _Source(),
+        httpx.Client(transport=images.transport()),
+        tmp_path / "run",
+        _guard(tmp_path),
+    )
+
+    assert len(images.requests) == 1
+    assert images.requests[0].url.params["key"] == "server-key"
+
+
 def test_acquire_saves_images_and_manifest(tmp_path: Path) -> None:
     plan = _plan([_sample(0), _sample(1)])
     images = _Images(

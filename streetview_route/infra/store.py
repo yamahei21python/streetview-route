@@ -13,13 +13,14 @@ import json
 import re
 from dataclasses import asdict
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from typing import Any, Mapping, Protocol, Sequence
 
 import httpx
 
 from streetview_route.infra.env import read_env
 from streetview_route.domain.errors import ConfigError, StorageError
+from streetview_route.domain.urls import strip_key
 from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
@@ -290,23 +291,6 @@ def _assert_key(key: str) -> None:
 # ---------------------------------------------------------------- encode
 
 
-def _strip_key(url: str | None) -> str | None:
-    """保存用 URL から API key を落とす。
-
-    plan cache / Vercel Blob に server key を残さない。画像取得時は
-    呼び出し側が（ローカルの plan.json などから）改めて key を付ける。
-    """
-    if not url:
-        return url
-    parts = urlsplit(url)
-    if not parts.query:
-        return url
-    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "key"]
-    if len(pairs) == len(parse_qsl(parts.query, keep_blank_values=True)):
-        return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs, safe=","), parts.fragment))
-
-
 def _encode_plan(result: PlanResult) -> dict[str, Any]:
     route = result.route
     return {
@@ -327,7 +311,7 @@ def _encode_plan(result: PlanResult) -> dict[str, Any]:
                 "traffic_model": route.traffic_model,
             },
             "samples": [
-                {**asdict(s), "image_url": _strip_key(s.image_url)}
+                {**asdict(s), "image_url": strip_key(s.image_url)}
                 for s in result.samples
             ],
             "density": asdict(result.density),

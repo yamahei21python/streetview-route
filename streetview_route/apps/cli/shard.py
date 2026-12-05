@@ -384,8 +384,10 @@ def is_indoor_pano(
     probability = gemini_indoor_probability(client, content)
     if probability is not None:
         return probability >= 0.5
-    sky = sky_ratio(content)
-    return sky is None or sky < INDOOR_SKY_MAX
+    # Gemini が無い / 失敗したときは保守的に屋内扱い。
+    # 空の割合では区別できない（実測: 駅ホームの白い天井 sky=0.64、
+    # 駅前の道路 sky=0.48）。駅前の道路を1枚落とす方が、電車内の画像よりまし。
+    return True
 
 
 def static_pano(client: httpx.Client, key: str, lat: float, lng: float) -> dict | None:
@@ -703,7 +705,7 @@ def main() -> int:
 
     plan_cli = load_plan_cli()
     planner, _guard, source = plan_cli._wire(
-        plan_cli.load_config(ROOT / "config.yaml"),
+        plan_cli.load_config(SETTINGS.config_path),
         out_dir=OUT_DIR,
         provider="google_web",
     )

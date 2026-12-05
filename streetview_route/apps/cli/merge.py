@@ -40,10 +40,10 @@ def main() -> int:
         if row.get("status") != "saved":
             continue
         pano = row.get("pano_id")
-        if pano and pano in seen:
+        key = pano or f"{row.get('lat')!r},{row.get('lng')!r}"
+        if key in seen:
             continue
-        if pano:
-            seen.add(pano)
+        seen.add(key)
         unique.append(row)
 
     manifest = {

@@ -22,6 +22,8 @@ import httpx
 from streetview_route.infra.budget import BudgetGuard
 from streetview_route.domain.errors import BudgetExceeded, StorageError
 from streetview_route.providers.base import ImageSource
+from streetview_route.domain.urls import add_key
+from streetview_route.infra.env import read_env
 from streetview_route.domain.types import (
     DensityConfig,
     LegGeometry,
@@ -329,6 +331,8 @@ def _fetch(
 ) -> tuple[bytes | None, str | None]:
     if not url:
         return None, "image_url が無い"
+    # plan.json は key を保存しない。取得の直前にだけ server key を付ける。
+    url = add_key(url, read_env("SVR_SERVER_KEY"))
     try:
         response = http.get(url, headers={"User-Agent": _DEFAULT_UA}, timeout=timeout)
     except httpx.HTTPError as exc:

@@ -54,7 +54,7 @@ def main() -> int:
         "streetview_route",
         "plan",
         "--config",
-        str(ROOT / "config.yaml"),
+        str(SETTINGS.config_path),
         "--origin",
         place(job["origin"]),
         "--destination",

@@ -53,6 +53,7 @@ from streetview_route.providers.google_web import GoogleWebSource
 from streetview_route.providers.mapillary import MapillarySource
 from streetview_route.planning.planner import Planner
 from streetview_route.infra.store import PlanStore
+from streetview_route.domain.urls import strip_key
 from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
@@ -518,6 +519,9 @@ def _run(
         out_path = Path(args.out) if args.out else default_out_path(origin, destination)
         # fetch.py が manifest に正しい provider を書けるよう、計画時の provider を残す
         estimate["provider"] = provider
+        # plan.json はローカルに残る。server key を平文で置かない（fetch が付け直す）。
+        for row in estimate.get("samples") or []:
+            row["image_url"] = strip_key(row.get("image_url"))
         _write_json(out_path, estimate)
         _write_route_geojson(out_path, result)
     finally:

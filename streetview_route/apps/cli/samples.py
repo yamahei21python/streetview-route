@@ -34,7 +34,7 @@ def place_text(value: dict) -> str:
 def main() -> int:
     plan_cli = load_plan_cli()
     job = json.loads(os.environ["JOB_JSON"])
-    cfg = load_config(ROOT / "config.yaml")
+    cfg = load_config(SETTINGS.config_path)
     density = plan_cli.build_density(
         cfg,
         interval_m=job.get("interval_m"),

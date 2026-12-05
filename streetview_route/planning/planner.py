@@ -301,7 +301,10 @@ class Planner:
             estimated=estimated,
             covered=covered,
         )
-        if self._budget_capped is not None:
+        if self._budget_capped is not None and (
+            # 枚数指定なら、目標枚数に届く上限は黙ってよい（実際に制限されない）
+            density.target_images == 0 or self._budget_capped[1] < density.target_images
+        ):
             before, after = self._budget_capped
             warnings.append(
                 f"予算残により撮像上限を {before} 枚から {after} 枚に制限した"
