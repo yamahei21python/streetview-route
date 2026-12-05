@@ -25,6 +25,9 @@ _DIST_EPS_M = 1e-9
 _BISECT_ITERS = 64
 # 頂点ちょうどのサンプルは「入り側」の区間方位を使う（出り側は壁を向きやすい）。
 _HEADING_BACKOFF_M = 0.5
+# maneuver の近傍に interval を置くと、パノラマ撮影間隔（約10〜15 m）より近くなり
+# 同じ pano_id を2回選ぶ。実測で毎回1件出ていたため、この距離以内は置かない。
+_MANEUVER_CLEAR_M = 20.0
 # 枚数指定を優先するときの探索下限（m）。min_interval_m では打ち切らない。
 _SEARCH_FLOOR_M = 0.5
 
@@ -205,7 +208,7 @@ def _leg_positions(
         d += step
         if d >= limit:
             break
-        if not _near_any(d, plan.maneuver_distances, _DIST_EPS_M):
+        if not _near_any(d, plan.maneuver_distances, _MANEUVER_CLEAR_M):
             positions.append(d)
     return positions
 

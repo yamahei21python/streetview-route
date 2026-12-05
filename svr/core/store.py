@@ -43,6 +43,9 @@ BLOB_KEY_PREFIX = "svr"
 # key には「送る値」を入れる。片方だけ変えると cache が別物になるので必ず揃える。
 POLYLINE_QUALITY = "HIGH_QUALITY"
 
+# サンプラの挙動を変えたら上げる。同じ入力でも古い計画（重複だらけ等）を返さないため。
+PLAN_CACHE_VERSION = 2
+
 
 # ---------------------------------------------------------------- canonical key
 
@@ -432,6 +435,7 @@ class PlanStore:
             "provider_id": provider_id,
             "density": asdict(density),
             "image_params": asdict(image_params),
+            "plan_cache_version": PLAN_CACHE_VERSION,
         }
         return _sha256_hex(payload)
 
