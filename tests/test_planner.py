@@ -750,3 +750,37 @@ def test_probe_count_mismatch_is_provider_error(count: int) -> None:
     with pytest.raises(ProviderError):
         planner.plan(ORIGIN, DEST, [], "WALK", DENSITY, PARAMS)
     assert store.save_calls == 0  # 契約違反の応答を cache しない
+
+
+def probe_grid12(lat: float, lng: float) -> ProbeResult:
+    nearest = round(x_of(lng) / 12.0) * 12.0
+    return ProbeResult(
+        found=True,
+        pano_id=f"p{int(nearest)}",
+        pano_lat=lat,
+        pano_lng=lng_of(nearest),
+        captured_date="2024-01",
+        raw_status="OK",
+    )
+
+
+def test_pano_sampling_snaps_and_has_no_duplicates() -> None:
+    planner, _routes, _guard, _store = build(
+        probe_grid12,
+        config={"route": {"traffic_model": "TRAFFIC_FREE", "sampling": "pano"}},
+    )
+    result = planner.plan(
+        ORIGIN,
+        DEST,
+        [],
+        "WALK",
+        DensityConfig(interval_m=50.0, target_images=10, max_images=50),
+        ImageParams(radius_m=50),
+        probe_cache=False,
+    )
+    ok = [s for s in result.samples if s.status == "ok"]
+    assert 8 <= len(ok) <= 12
+    assert len({s.pano_id for s in ok}) == len(ok)
+    assert all(s.offset_m == 0.0 for s in ok)
+    gaps = [ok[i + 1].distance_m - ok[i].distance_m for i in range(len(ok) - 1)]
+    assert all(45.0 <= gap <= 60.0 for gap in gaps), gaps

@@ -26,6 +26,7 @@ class PlanningSession:
     rounds_used: int = 0
     covered: int = 0
     filled: int = 0
+    probed: bool = False
 
     @property
     def holes(self) -> list[SamplePoint]:

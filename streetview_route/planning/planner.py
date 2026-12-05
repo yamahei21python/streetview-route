@@ -18,6 +18,7 @@ from typing import Protocol
 
 from streetview_route.domain.errors import ConfigError
 from streetview_route.domain.objective import ObjectiveWeights, score_samples
+from streetview_route.planning.pano_march import MarchConfig, march
 from streetview_route.planning.session import PlanningSession
 from streetview_route.providers.base import ImageSource, PanoHit, ProviderError
 from streetview_route.domain.types import (
@@ -233,6 +234,7 @@ class Planner:
             traffic_model,
             density,
             image_params,
+            probe_cache,
         )
         self._probe_session(session, probe_cache)
         self._recover_session(session, probe_cache)
@@ -247,12 +249,37 @@ class Planner:
         traffic_model: str,
         density: DensityConfig,
         image_params: ImageParams,
+        probe_cache: bool,
     ) -> PlanningSession:
-        """ルート取得と初期サンプル。probe はしない。"""
+        """ルート取得と初期サンプル。pano 基準なら probe まで済ませる。"""
         route = self._routes.compute_route(
             origin, destination, intermediates, travel_mode, traffic_model
         )
         self.reset_for_route(route)
+        mode = str(self._section("route").get("sampling") or "fixed")
+        if mode == "pano":
+            samples, holes = self._pano_march(route, density, image_params, probe_cache)
+            if holes and samples:
+                samples.append(
+                    SamplePoint(
+                        index=len(samples),
+                        distance_m=samples[-1].distance_m,
+                        lat=samples[-1].lat,
+                        lng=samples[-1].lng,
+                        heading_deg=samples[-1].heading_deg,
+                        kind="interval",
+                        status="hole",
+                        skip_reason=f"パノラマが無い区間 {holes} 箇所",
+                    )
+                )
+            self._normalize(samples)
+            return PlanningSession(
+                route=route,
+                density=density,
+                image_params=image_params,
+                samples=samples,
+                probed=True,
+            )
         samples = list(self._sample_builder(route, density, self._geo))
         self._normalize(samples)
         return PlanningSession(
@@ -262,12 +289,112 @@ class Planner:
             samples=samples,
         )
 
+    def _pano_march(
+        self,
+        route: RouteGeometry,
+        density: DensityConfig,
+        image_params: ImageParams,
+        probe_cache: bool,
+    ) -> tuple[list[SamplePoint], int]:
+        """パノラマの実位置を辿り、間隔 D で採用する。"""
+        points = [point for leg in route.legs for point in leg.points]
+        if len(points) < 2:
+            return [], 0
+        cumulative = self._geo.cumulative_distances(points)
+        total = float(cumulative[-1])
+        if total <= 0:
+            return [], 0
+
+        def point_at(distance_m: float) -> tuple[float, float, float]:
+            point, heading = self._geo.point_at_distance(points, cumulative, distance_m)
+            return float(point[0]), float(point[1]), float(heading)
+
+        def project(lat: float, lng: float) -> tuple[float, float]:
+            return self._project_on_route(points, cumulative, lat, lng)
+
+        memo: dict[tuple[float, float, int, str], ProbeResult] = {}
+
+        def probe(lat: float, lng: float) -> ProbeResult:
+            return self._probe(lat, lng, image_params, memo, probe_cache)
+
+        target = density.target_images
+        if target <= 0 and density.interval_m > 0:
+            target = int(total // max(1.0, density.interval_m)) + 1
+        walked = march(
+            point_at=point_at,
+            probe=probe,
+            project=project,
+            config=MarchConfig(
+                total_m=total,
+                interval_m=density.interval_m,
+                target_images=int(density.max_images if target > density.max_images else target),
+                radius_m=image_params.radius_m,
+            ),
+        )
+        samples: list[SamplePoint] = []
+        for index, item in enumerate(walked.samples):
+            if item.status != "ok":
+                continue
+            samples.append(
+                SamplePoint(
+                    index=index,
+                    distance_m=item.along_m,
+                    lat=item.lat,
+                    lng=item.lng,
+                    heading_deg=item.heading_deg,
+                    kind="interval",
+                    pano_id=item.pano_id,
+                    pano_lat=item.pano_lat,
+                    pano_lng=item.pano_lng,
+                    offset_m=0.0,
+                    captured_date=item.captured_date,
+                    status="ok",
+                )
+            )
+        return samples, walked.holes
+
+    def _project_on_route(
+        self,
+        points: Sequence[tuple[float, float]],
+        cumulative: Sequence[float],
+        lat: float,
+        lng: float,
+    ) -> tuple[float, float]:
+        """(ルートからの距離, 沿い距離)。局所平面近似で線分に投影する。"""
+        import math
+
+        lat0 = math.radians(points[0][0])
+        mx = math.cos(lat0) * math.pi / 180 * 6371008.8
+        my = math.pi / 180 * 6371008.8
+        px, py = lng * mx, lat * my
+        best_distance = math.inf
+        best_along = 0.0
+        for i in range(len(points) - 1):
+            ax, ay = points[i][1] * mx, points[i][0] * my
+            bx, by = points[i + 1][1] * mx, points[i + 1][0] * my
+            dx, dy = bx - ax, by - ay
+            length2 = dx * dx + dy * dy
+            if length2 <= 1e-9:
+                distance = math.hypot(px - ax, py - ay)
+                t = 0.0
+            else:
+                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+                distance = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+            if distance < best_distance:
+                best_distance = distance
+                best_along = cumulative[i] + t * (cumulative[i + 1] - cumulative[i])
+        return best_distance, best_along
+
     def _probe_session(self, session: PlanningSession, probe_cache: bool) -> None:
         """無料 metadata probe（store cache + 同一計画内 memo）。"""
+        if session.probed:
+            return
         self._probe_new(session.samples, session.image_params, session.memo, probe_cache)
 
     def _recover_session(self, session: PlanningSession, probe_cache: bool) -> None:
-        """穴の再サンプルと近傍 pano による補完。"""
+        """穴の再サンプルと近傍 pano による補完。pano 基準では不要。"""
+        if session.probed:
+            return
         leg_ranges = self._leg_ranges(session.route)
         session.samples, session.interval_m, session.covered, session.rounds_used = (
             self._recover_holes(

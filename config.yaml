@@ -1,5 +1,7 @@
 # 運用値はここに寄せる。コードにハードコードしない
 route:
+  # fixed: 等間隔で点を置いて最寄り pano / pano: pano 実位置を辿って間隔 D で採用
+  sampling: pano
   travel_mode_default: WALK
   # 既定は TRAFFIC_FREE: polyline を決定的にして cache を当てる
   traffic_model: TRAFFIC_FREE
