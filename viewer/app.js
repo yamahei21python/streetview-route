@@ -490,6 +490,7 @@ function pollAudit(run) {
   if (auditTimer) clearInterval(auditTimer);
   const started = Date.now();
   el.acquireAudit.disabled = true;
+  el.acquireStatus.textContent = "道幅を計算中（後追い・数分）…";
   auditTimer = setInterval(async function () {
     if (Date.now() - started > 20 * 60 * 1000) {
       clearInterval(auditTimer);
