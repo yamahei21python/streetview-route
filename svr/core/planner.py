@@ -35,6 +35,9 @@ from svr.core.types import (
 )
 
 _EPS_M = 1e-3  # 同じ撮像点とみなす沿い距離差（mm オーダー）
+# パノラマが無い撮像点を、ルート沿いの近傍点のパノラマで埋める探索。
+_FALLBACK_STEP_M = 20.0
+_FALLBACK_MAX_M = 100.0
 _CACHE_DECIMALS = 5  # probe cache は 5 桁丸め座標で同一視する
 
 SampleBuilder = Callable[[RouteGeometry, DensityConfig, GeoMath], list[SamplePoint]]
@@ -279,6 +282,10 @@ class Planner:
             best_score = new_score
             rounds_used += 1
 
+        # 5.5 それでも残った「パノラマが無い」穴は、ルート沿いの近傍点で代替する。
+        # 撮像点そのものは動かさない（画像が数10m先になる）。座標が離れすぎるものは穴のまま。
+        filled = self._fallback_holes(samples, image_params, memo, probe_cache)
+
         # 6. pano_id 重複除去（沿い距離で最初の 1 個を残す）
         duplicates = self._mark_duplicates(samples)
 
@@ -299,6 +306,8 @@ class Planner:
             warnings.append(
                 f"予算残により撮像上限を {before} 枚から {after} 枚に制限した"
             )
+        if filled:
+            warnings.append(f"パノラマが無い穴 {filled} 箇所を近傍のパノラマで補完した")
         if travel_mode != "DRIVE":
             # B3: WALK では trafficModel を送らない。黙って無視せず警告に残す。
             warnings.append(
@@ -370,6 +379,10 @@ class Planner:
             if sample.status != "ok":
                 continue
             hit = self._hits.get(_probe_key_source(sample.lat, sample.lng))
+            if hit is not None and sample.pano_id and hit.pano_id != sample.pano_id:
+                # probe 後に pano を差し替えた場合（駅構内 pano の除外など）は
+                # probe 結果ではなく sample 側の pano を使う。
+                hit = None
             ref = self._source.image_ref(sample, hit, sample.heading_deg)
             sample.image_url = ref.url
 
@@ -610,6 +623,87 @@ class Planner:
         return fresh
 
     # ---------------------------------------------------------------- 穴の補完
+
+    def _fallback_holes(
+        self,
+        samples: Sequence[SamplePoint],
+        params: ImageParams,
+        memo: dict[tuple[float, float, int, str], ProbeResult],
+        probe_cache: bool,
+    ) -> int:
+        """パノラマが見つからない穴を、ルート沿いの近傍点のパノラマで埋める。
+
+        - 対象は「metadata が ZERO_RESULTS」の穴だけ。位置が離れすぎる穴（offset 超過）は
+          パノラマ自体は存在するので対象外。
+        - ルートに沿って ±20, 40, ... m と探し、最初に見つかった未使用 pano を使う。
+        - 撮像点の座標・heading は変えない。offset_m と skip_reason に代替元を残す。
+        """
+        holes = [
+            s
+            for s in samples
+            if s.status == "hole" and "見つからない" in (s.skip_reason or "")
+        ]
+        if not holes or self._route is None:
+            return 0
+
+        legs = list(self._route.legs)
+        ranges = self._leg_ranges(self._route)
+        used = {s.pano_id for s in samples if s.status == "ok" and s.pano_id}
+        max_offset = params.radius_m * 2.0
+        filled = 0
+        steps = int(_FALLBACK_MAX_M // _FALLBACK_STEP_M)
+        for hole in holes:
+            leg_index = None
+            for index, (start, end) in enumerate(ranges):
+                if start - _EPS_M <= hole.distance_m <= end + _EPS_M:
+                    leg_index = index
+                    break
+            if leg_index is None:
+                continue
+            leg = legs[leg_index]
+            cumulative = self._geo.cumulative_distances(leg.points)
+            length = cumulative[-1]
+            local = hole.distance_m - ranges[leg_index][0]
+            found: tuple[ProbeResult, float] | None = None
+            for step in range(1, steps + 1):
+                for sign in (-1.0, 1.0):
+                    d = local + sign * step * _FALLBACK_STEP_M
+                    if d < 0.0 or d > length:
+                        continue
+                    (lat, lng), _heading = self._geo.point_at_distance(
+                        leg.points, cumulative, d
+                    )
+                    result = self._probe(lat, lng, params, memo, probe_cache)
+                    if not result.found or not result.pano_id or result.pano_id in used:
+                        continue
+                    if result.pano_lat is None or result.pano_lng is None:
+                        continue
+                    offset = self._geo.distance_m(
+                        (hole.lat, hole.lng), (result.pano_lat, result.pano_lng)
+                    )
+                    if offset > max_offset:
+                        continue
+                    found = (result, abs(d - local))
+                    break
+                if found is not None:
+                    break
+            if found is None:
+                continue
+            result, shift = found
+            hole.status = "ok"
+            hole.pano_id = result.pano_id
+            hole.pano_lat = result.pano_lat
+            hole.pano_lng = result.pano_lng
+            hole.captured_date = result.captured_date
+            hole.offset_m = None
+            if result.pano_lat is not None and result.pano_lng is not None:
+                hole.offset_m = self._geo.distance_m(
+                    (hole.lat, hole.lng), (result.pano_lat, result.pano_lng)
+                )
+            hole.skip_reason = f"パノラマが無いためルート沿い {shift:.0f} m のパノラマで代替"
+            used.add(result.pano_id)
+            filled += 1
+        return filled
 
     def _drop_covered_holes(self, samples: list[SamplePoint], radius_m: float) -> int:
         """再サンプル後に、近傍の ok 点でカバーできた穴を落とす。

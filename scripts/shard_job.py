@@ -330,13 +330,63 @@ def sky_ratio(content: bytes | None) -> float | None:
 INDOOR_SKY_MAX = 0.10
 
 
+def gemini_indoor_probability(client: httpx.Client, content: bytes | None) -> float | None:
+    """画像が屋内（駅構内・地下・建物内）かどうかの確率。"""
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if not gemini_key or not content:
+        return None
+    body = {
+        "model": "gemini-decision-1",
+        "input": [
+            {"type": "text", "text": "Street View panorama thumbnail."},
+            {
+                "type": "image",
+                "data": base64.b64encode(content).decode("ascii"),
+                "mime_type": "image/jpeg",
+                "resolution": "low",
+            },
+        ],
+        "questions": {
+            "indoor": {
+                "type": "noul",
+                "instructions": (
+                    "Is this photo taken indoors (inside a station, building, "
+                    "tunnel or underground)? False if it is an outdoor street."
+                ),
+            }
+        },
+    }
+    try:
+        response = httpx.post(
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+            headers={"x-goog-api-key": gemini_key, "content-type": "application/json"},
+            json=body,
+            timeout=60,
+        )
+        if response.status_code != 200:
+            return None
+        return float(response.json()["answers"]["indoor"]["noul"])
+    except Exception:
+        return None
+
+
 def is_indoor_pano(
     client: httpx.Client, session: str | None, key: str, pano: str
 ) -> bool:
+    """駅施設の type が付く pano だけ、画像で屋内かどうかを確かめる。
+
+    駅前の路上 pano にも subway_station が付く（実測）ため、type だけで捨てない。
+    駅構内は天井が明るく「空」に見えることがあるので、空の割合では判定しない
+    （実測: ホームの白い天井で sky=0.64）。Gemini が使えなければ保守的に屋内扱い。
+    """
     meta = tile_metadata(client, session, key, pano=pano)
     if not (pano_admin_types(meta) & INDOOR_TYPES):
         return False
-    sky = sky_ratio(pano_thumb(client, pano))
+    content = pano_thumb(client, pano, size=512)
+    probability = gemini_indoor_probability(client, content)
+    if probability is not None:
+        return probability >= 0.5
+    sky = sky_ratio(content)
     return sky is None or sky < INDOOR_SKY_MAX
 
 
@@ -413,6 +463,10 @@ def outdoor_pano_near(
     for lat, lng, shift in candidates():
         pano = static_pano(client, key, lat, lng)
         if not pano:
+            continue
+        # CAoS... のユーザー投稿 pano は thumbnail が HTTP 400 を返す（実測）。
+        # 画像が取れない pano を選ぶと、その点だけ失敗するので必ず確かめる。
+        if pano_thumb(client, pano["pano"], size=64) is None:
             continue
         if is_indoor_pano(client, session, key, pano["pano"]):
             continue
@@ -761,6 +815,13 @@ def main() -> int:
     out.write_text(json.dumps(fragment, ensure_ascii=False), encoding="utf-8")
     saved = sum(1 for row in items if row["status"] == "saved")
     print(f"shard={shard} saved={saved} failed={len(items) - saved}", flush=True)
+    for row in items:
+        if row["status"] != "saved":
+            print(
+                f"shard={shard} fail seq={row['seq']} pano={row['pano_id']}"
+                f" error={row['error']}",
+                flush=True,
+            )
     return 0
 
 
