@@ -17,3 +17,13 @@ export function estimateGitHubSeconds(okCount, shards) {
   const perShard = Math.ceil(okCount / Math.max(1, shards)) * 6.5;
   return 60 + 20 + perShard + 15 + 15;
 }
+
+export function parsePlace(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const match = raw.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (match) {
+    return { lat: Number(match[1]), lng: Number(match[2]) };
+  }
+  return { address: raw };
+}
