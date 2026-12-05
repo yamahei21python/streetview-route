@@ -362,13 +362,6 @@ button.ghost {
   color: #e8eaed;
   font-weight: 600;
 }
-.width-bar {
-  display: inline-block;
-  height: 6px;
-  max-width: 90px;
-  background: linear-gradient(90deg, #8ab4f8, #81c995);
-  border-radius: 3px;
-}
 .width-warn {
   color: #f28b82;
   font-weight: 700;

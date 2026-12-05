@@ -376,12 +376,8 @@ function widthRow(audit) {
   const label = document.createElement("span");
   label.className = "width-label";
   label.textContent = audit.width_m.toFixed(1) + "m";
-  const bar = document.createElement("span");
-  bar.className = "width-bar";
-  bar.style.width = Math.max(6, Math.min(100, (audit.width_m / 10) * 100)) + "%";
-  bar.title = "推定幅（狭道は ±1.2m）";
+  label.title = "推定幅（狭道は ±1.2m）";
   row.appendChild(label);
-  row.appendChild(bar);
   if (audit.width_m < WIDTH_CAUTION_M) {
     const warn = document.createElement("span");
     warn.className = "width-warn";
@@ -483,7 +479,11 @@ async function loadRun(run, note) {
     run +
     "）" +
     (state.audit ? " ・ 道幅は推定 / 舵切りは目視確認" : "");
-  startAuditIfNeeded();
+  if (state.auditStarted && auditWanted() && !state.audit) {
+    pollAudit(state.run);
+  } else {
+    startAuditIfNeeded();
+  }
 }
 
 let auditTimer = null;
@@ -765,6 +765,22 @@ async function acquireViaGithub() {
   }).length;
   const body = planRequestBody();
   body.shard_count = okCount > 8 ? 4 : 1;
+  body.with_audit = auditWanted();
+  if (body.with_audit) {
+    body.samples = (plan.samples || [])
+      .filter(function (sample) {
+        return sample.pano_id;
+      })
+      .map(function (sample) {
+        return {
+          seq: sample.seq,
+          pano_id: sample.pano_id,
+          heading_deg: sample.heading_deg,
+          lat: sample.lat,
+          lng: sample.lng,
+        };
+      });
+  }
 
   let start;
   try {
@@ -787,6 +803,7 @@ async function acquireViaGithub() {
   }
 
   state.run = start.run_id;
+  state.auditStarted = Boolean(start.audit_started);
   state.acquired = [];
   state.ghStartedAt = Date.now();
   state.ghEstimateSec = estimateGitHubSeconds(okCount, body.shard_count || 1);
@@ -924,7 +941,11 @@ el.acquire.addEventListener("click", acquireImages);
 el.acquireGh.addEventListener("click", acquireViaGithub);
 el.auditAuto.addEventListener("change", function () {
   localStorage.setItem("auditAuto", el.auditAuto.checked ? "1" : "0");
-  startAuditIfNeeded();
+  if (state.auditStarted && auditWanted() && !state.audit) {
+    pollAudit(state.run);
+  } else {
+    startAuditIfNeeded();
+  }
 });
 el.downloadZip.addEventListener("click", downloadZip);
 el.pickWaypoint.addEventListener("click", function () {
