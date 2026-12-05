@@ -223,8 +223,11 @@ def main(argv: list[str] | None = None) -> int:
         if vlm is not None:
             result["width"] = road_vlm.fuse(result["width"], vlm)
         raw_width = result["width"].get("width_m")
+        rules = road_vlm.scene_rules(vlm or {})
+        result["width"]["scene_rules"] = rules
         if (
             args.narrow_bias > 0
+            and rules["bias"]
             and raw_width is not None
             and raw_width < NARROW_BIAS_BELOW_M
         ):

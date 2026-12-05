@@ -86,3 +86,18 @@ def test_fuse_returns_geometry_when_llm_has_no_class() -> None:
     fused = fuse(geometry, {"width_class": None, "confidence": 0.0})
     assert fused["width_m"] == 6.0
     assert "method" not in fused or fused.get("method") != "vlm_blend"
+
+
+def test_scene_rules_bias_and_preference() -> None:
+    from streetview_route.jobs.road_vlm import scene_rules
+
+    assert scene_rules({"scene": "uniform", "edge_marking": "both_lines"}) == {
+        "bias": False,
+        "prefer": "lines",
+    }
+    assert scene_rules({"scene": "intersection", "edge_marking": "no_lines"}) == {
+        "bias": True,
+        "prefer": "mask",
+    }
+    # LLM が無いときは現行どおり補正する
+    assert scene_rules({})["bias"] is True

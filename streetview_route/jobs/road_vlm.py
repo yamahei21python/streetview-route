@@ -114,6 +114,32 @@ _QUESTIONS = {
             "cannot_tell": "No reliable scale reference, or no overhead object visible.",
         },
     },
+    "scene": {
+        "type": "choice",
+        "instructions": (
+            "What kind of place is the road area ahead? Judge the near roadway, "
+            "not the distant background."
+        ),
+        "criteria": {
+            "uniform": "A plain road section with no junction, parking area or wide opening.",
+            "intersection": "A junction or crossing where the paved area widens.",
+            "opening": "A parking area, driveway or wide opening beside the road.",
+            "cannot_tell": "Not enough view to judge.",
+        },
+    },
+    "edge_marking": {
+        "type": "choice",
+        "instructions": (
+            "What marks the edge of the driveable carriageway on its sides?"
+        ),
+        "criteria": {
+            "both_lines": "Solid white edge lines on both sides.",
+            "one_line": "An edge line on one side only.",
+            "no_lines": "No edge lines; the road ends at vegetation, gravel or a wall.",
+            "curb": "Curbs or gutters mark the edge.",
+            "cannot_tell": "Cannot judge.",
+        },
+    },
     "parked": {
         "type": "noul",
         "instructions": (
@@ -189,6 +215,31 @@ def _prob(answers: dict, key: str) -> tuple[bool, float]:
     return float(item["noul"]) >= 0.5, float(item["noul"])
 
 
+def _choice_optional(answers: dict, key: str, default: str) -> str:
+    item = answers.get(key)
+    if not isinstance(item, dict) or "choice" not in item:
+        return default
+    return str(item["choice"])
+
+
+def scene_rules(vlm: dict) -> dict:
+    """シーン分類から「補正するか」「どの測り方を優先するか」を決める。
+
+    交差点・開口は 8-18m の中央値が広い区間に引っ張られるので補正する。
+    一様な道路は補正しない（N13校正で raw の方が正確）。
+    """
+    scene = vlm.get("scene")
+    edge = vlm.get("edge_marking")
+    bias = scene in (None, "intersection", "opening")
+    if edge == "both_lines":
+        prefer = "lines"
+    elif edge in ("no_lines", "curb"):
+        prefer = "mask"
+    else:
+        prefer = "median"
+    return {"bias": bias, "prefer": prefer}
+
+
 def parse_answers(answers: dict) -> dict:
     """Decisions の応答を、融合で使う形に正規化する。"""
     width_class, width_probs, width_conf = _choice(answers, "width_class")
@@ -198,6 +249,8 @@ def parse_answers(answers: dict) -> dict:
     edge_lines, _ = _prob(answers, "edge_lines")
     road_visible, visible_prob = _prob(answers, "road_visible")
     parked, parked_prob = _prob(answers, "parked")
+    scene = _choice_optional(answers, "scene", "cannot_tell")
+    edge_marking = _choice_optional(answers, "edge_marking", "cannot_tell")
     return {
         "width_class": width_class,
         "width_probabilities": width_probs,
@@ -208,6 +261,8 @@ def parse_answers(answers: dict) -> dict:
         "road_visible": road_visible,
         "parked": parked,
         "parked_probability": round(parked_prob, 2),
+        "scene": scene,
+        "edge_marking": edge_marking,
         "confidence": round(min(width_conf, lanes_conf, overhead_conf, clearance_conf), 2),
     }
 

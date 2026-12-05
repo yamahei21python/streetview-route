@@ -139,6 +139,9 @@ class Planner:
         self._source: ImageSource | None = image_source
         self._route: RouteGeometry | None = None
         self._hits: dict[tuple[float, float], PanoHit | None] = {}
+        # pano 基準サンプリングでは sample 座標が pano 実座標になるため、座標キーでは
+        # hit を引けない。pano_id でも引けるようにする。
+        self._hits_by_pano: dict[str, PanoHit] = {}
         self._budget_capped: tuple[int, int] | None = None
 
     # ---------------------------------------------------------------- 公開
@@ -476,6 +479,7 @@ class Planner:
         """
         self._route = route
         self._hits = {}
+        self._hits_by_pano = {}
 
     def prepare(
         self,
@@ -495,6 +499,7 @@ class Planner:
         )
         self._route = route
         self._hits = {}
+        self._hits_by_pano = {}
         samples = list(self._sample_builder(route, density, self._geo))
         self._normalize(samples)
         return route, samples
@@ -525,6 +530,8 @@ class Planner:
             if sample.status != "ok":
                 continue
             hit = self._hits.get(_probe_key_source(sample.lat, sample.lng))
+            if hit is None and sample.pano_id:
+                hit = self._hits_by_pano.get(sample.pano_id)
             if hit is not None and sample.pano_id and hit.pano_id != sample.pano_id:
                 # probe 後に pano を差し替えた場合（駅構内 pano の除外など）は
                 # probe 結果ではなく sample 側の pano を使う。
@@ -669,6 +676,8 @@ class Planner:
             )
         hit = hits[0]
         self._hits[_probe_key_source(lat, lng)] = hit
+        if hit is not None and hit.pano_id:
+            self._hits_by_pano[hit.pano_id] = hit
         if hit is None:
             raw_status = "found=False"
             status_lookup = getattr(self._source, "probe_status", None)
