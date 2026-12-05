@@ -22,7 +22,9 @@ from PIL import Image
 from streetview_route.jobs.pano_view import render
 from streetview_route.providers.pano_tiles import fetch_equirect
 
-from streetview_route.apps.cli import road_cv as road_cv_cli
+from streetview_route.jobs import road_vlm
+from streetview_route.jobs.road_batch import run_batch
+from streetview_route.jobs.road_pipeline import PipelineOptions
 
 THUMB_URL = "https://streetviewpixels-pa.clients6.google.com/v1/thumbnail"
 USER_AGENT = (
@@ -113,21 +115,17 @@ def main() -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
 
-    code = road_cv_cli.main(
-        [
-            "--manifest",
-            str(manifest_path),
-            "--images",
-            str(images_dir),
-            "--out",
-            str(out_dir),
-            "--pano",
-            "--no-osm",
-            "--no-overlay",
-        ]
-    )
-    if code != 0:
-        return code
+    with httpx.Client() as vlm_client, httpx.Client() as pano_client:
+        run_batch(
+            manifest_path=manifest_path,
+            images_dir=images_dir,
+            out_dir=out_dir,
+            options=PipelineOptions(use_pano=True),
+            vlm_client=vlm_client if road_vlm.available() else None,
+            pano_client=pano_client,
+            use_osm=False,
+            write_overlay=False,
+        )
 
     audit = json.loads((out_dir / "road_cv.json").read_text(encoding="utf-8"))
     audit["run"] = run_id
