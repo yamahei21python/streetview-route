@@ -178,6 +178,8 @@ def test_acquire_sends_image_params_and_reports_publish_failure(
     try:
         _plan(page)
         page.evaluate("document.getElementById('acquire-box').hidden = false")
+        # Google Static は既定で非表示。テストでは出してから押す。
+        page.evaluate("document.querySelector('.acquire-static').hidden = false")
         page.click("#acquire")
         page.wait_for_function(
             "() => document.getElementById('acquire-status').textContent.includes('manifest 保存失敗')",

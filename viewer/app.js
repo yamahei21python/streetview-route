@@ -21,6 +21,7 @@ const state = {
   run: null,
   audit: null,
   auditStarted: false,
+  acquireComplete: false,
   acquired: [],
   ghStartedAt: null,
   ghEstimateSec: null,
@@ -212,8 +213,6 @@ function renderPlanResult(plan, estimate) {
   const route = plan.route || {};
   const counts = (estimate.plan && estimate.plan.counts_by_status) || {};
   const holes = estimate.holes || [];
-  const requested =
-    currentDensityMode() === "count" ? Number(el.targetImages.value) : null;
   const failed = counts.failed || 0;
   const rows = [
     ["撮像点", num(plan.estimated_images, " 枚")],
@@ -256,17 +255,6 @@ function renderPlanResult(plan, estimate) {
       !/同じパノラマの重複/.test(text)
     );
   });
-  if (requested !== null && plan.estimated_images < requested) {
-    warnings.unshift(
-      "要求 " +
-        requested +
-        " 枚 → " +
-        plan.estimated_images +
-        " 枚（重複 " +
-        (counts.duplicate || 0) +
-        "）"
-    );
-  }
   if (warnings.length) {
     const ul = document.createElement("ul");
     warnings.slice(0, 6).forEach(function (warning) {
@@ -455,7 +443,10 @@ function renderAcquired() {
     }
     el.acquireResults.appendChild(card);
   });
-  el.downloadZip.disabled = state.acquired.length === 0;
+  el.downloadZip.disabled = !state.acquireComplete;
+  el.downloadZip.title = state.acquireComplete
+    ? "全画像をZIPでまとめて保存"
+    : "全画像がそろうと使える";
 }
 
 async function loadRun(run, note) {
@@ -482,6 +473,9 @@ async function loadRun(run, note) {
       };
     });
   state.audit = await loadAudit(run);
+  const manifestTotal = (manifest.items || []).length;
+  state.acquireComplete =
+    state.acquired.length > 0 && state.acquired.length === manifestTotal;
   el.acquireBox.hidden = false;
   renderAcquired();
   updateWidthSummary();
@@ -504,7 +498,12 @@ async function loadRun(run, note) {
 let auditTimer = null;
 
 function auditWanted() {
-  return !!(el.auditAuto && el.auditAuto.checked);
+  return !!(el.auditAuto && el.auditAuto.classList.contains("on"));
+}
+
+function setAuditOn(on) {
+  el.auditAuto.classList.toggle("on", Boolean(on));
+  el.auditAuto.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
 function startAuditIfNeeded() {
@@ -957,13 +956,11 @@ el.pickDestination.addEventListener("click", function () {
 });
 el.acquire.addEventListener("click", acquireImages);
 el.acquireGh.addEventListener("click", acquireViaGithub);
-el.auditAuto.addEventListener("change", function () {
-  localStorage.setItem("auditAuto", el.auditAuto.checked ? "1" : "0");
-  if (state.auditStarted && auditWanted() && !state.audit) {
-    pollAudit(state.run);
-  } else {
-    startAuditIfNeeded();
-  }
+el.auditAuto.addEventListener("click", function () {
+  const next = !auditWanted();
+  setAuditOn(next);
+  localStorage.setItem("auditAuto", next ? "1" : "0");
+  if (next) startAuditIfNeeded();
 });
 el.downloadZip.addEventListener("click", downloadZip);
 el.pickWaypoint.addEventListener("click", function () {
@@ -979,8 +976,9 @@ el.pickWaypoint.addEventListener("click", function () {
 
 initMap();
 
-// チェック状態を復元（既定オフ）
-el.auditAuto.checked = localStorage.getItem("auditAuto") === "1";
+// 選択状態を復元（既定オン）
+const savedAudit = localStorage.getItem("auditAuto");
+setAuditOn(savedAudit === null ? true : savedAudit === "1");
 
 // 既存の取得結果を開く（?run=gh-...）。道幅の audit も一緒に読む。
 const initialRun = new URLSearchParams(location.search).get("run");

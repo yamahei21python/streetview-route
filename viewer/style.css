@@ -375,14 +375,6 @@ button.ghost {
   color: #f28b82;
 }
 
-.audit-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #e8eaed;
-  cursor: pointer;
-}
 
 button:disabled {
   opacity: 0.45;
@@ -419,4 +411,25 @@ select:disabled {
 }
 label:has(input:disabled) {
   opacity: 0.55;
+}
+
+.acquire-static[hidden] {
+  display: none;
+}
+
+/* 道幅も取得: オンなら白っぽい選択状態 */
+.toggle {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 8px 12px;
+  font-size: 12px;
+  background: #1b1f24;
+  color: #9aa0a6;
+  border: 1px solid #3c4043;
+}
+.toggle.on {
+  background: #e8eaed;
+  color: #11161a;
+  border-color: #e8eaed;
+  font-weight: 600;
 }
