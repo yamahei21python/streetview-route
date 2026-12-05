@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from streetview_route.domain.errors import ConfigError
 
 ENV_CONFIG = "SVR_CONFIG"
@@ -98,7 +96,13 @@ class Settings:
         return self.out_root / ".cache"
 
     def load_config(self) -> dict[str, Any]:
-        """config.yaml を読み、mapping であることだけ確かめる。"""
+        """config.yaml を読み、mapping であることだけ確かめる。
+
+        yaml は遅延 import。settings を import するだけのジョブ（GHA merge）には
+        PyYAML を要求しない。
+        """
+        import yaml
+
         try:
             text = self.config_path.read_text(encoding="utf-8")
         except OSError as exc:
