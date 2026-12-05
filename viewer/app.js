@@ -221,7 +221,6 @@ function effectiveInterval(plan) {
 function renderPlanResult(plan, estimate) {
   const route = plan.route || {};
   const counts = (estimate.plan && estimate.plan.counts_by_status) || {};
-  const cost = (estimate.cost_estimate_usd || {}).this_plan_usd || {};
   const holes = estimate.holes || [];
   const effective = effectiveInterval(plan);
   const requested =
@@ -232,9 +231,6 @@ function renderPlanResult(plan, estimate) {
     ["撮像点（重複除く）", num(plan.estimated_images, " 枚")],
     ["全サンプル", num((plan.samples || []).length, " 点")],
     ["距離", num(route.total_distance_m, " m")],
-    ["画像", "$" + Number(cost.image || 0).toFixed(4)],
-    ["ルート", "$" + Number(cost.route_call || 0).toFixed(4)],
-    ["合計", "$" + Number(cost.total || 0).toFixed(4)],
     [
       "内訳",
       "ok=" +
@@ -290,17 +286,7 @@ function renderPlanResult(plan, estimate) {
   const ok = (plan.samples || []).filter(function (s) {
     return s.status === "ok";
   });
-  const unit = Number(
-    ((estimate.cost_estimate_usd || {}).unit_usd || {}).image || 0.007
-  );
-  const acquireCost = ok.length * unit;
-  el.acquireStatus.textContent =
-    ok.length +
-    " 枚 / 約 $" +
-    acquireCost.toFixed(3) +
-    "（$" +
-    unit.toFixed(3) +
-    "/枚）";
+  el.acquireStatus.textContent = ok.length + " 枚";
   el.acquireBox.hidden = !ACQUIRE_ENABLED || ok.length === 0;
   el.acquire.disabled = false;
   el.acquireGh.disabled = false;
@@ -397,18 +383,7 @@ async function acquireImages() {
     el.acquireStatus.textContent = "一度に取得できるのは 500 枚まで";
     return;
   }
-  const unit = Number(
-    ((state.lastEstimate.cost_estimate_usd || {}).unit_usd || {}).image || 0.007
-  );
-  const totalCost = ok.length * unit;
-  if (
-    !window.confirm(
-      ok.length +
-        " 枚を取得する（約 $" +
-        totalCost.toFixed(3) +
-        "）。\nGoogle Static API の実課金が発生する。"
-    )
-  ) {
+  if (!window.confirm(ok.length + " 枚を取得する。")) {
     return;
   }
 
@@ -574,7 +549,7 @@ function planRequestBody() {
 async function acquireViaGithub() {
   const plan = state.lastPlan;
   if (!plan) return;
-  if (!window.confirm("GitHub Actions で google_web 取得を実行する（computeRoutes $0.005 / 画像は無料）。規約リスクあり。")) {
+  if (!window.confirm("GitHub Actions で google_web 取得を実行する。規約リスクあり。")) {
     return;
   }
   el.acquire.disabled = true;
