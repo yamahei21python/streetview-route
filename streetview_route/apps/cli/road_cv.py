@@ -28,6 +28,18 @@ from streetview_route.providers.pano_tiles import fetch_equirect
 # 広い道は外側線で止まるので補正しない（class 3 は 8/8 一致）。
 NARROW_BIAS_M = 1.8
 NARROW_BIAS_BELOW_M = 6.0
+# 幅のばらつき（p90/p10）がこれ以上なら、交差点など広い区間の混入とみなして補正する。
+BIAS_SPREAD_RATIO = 1.4
+
+def _spread_ratio(width: dict) -> float | None:
+    """8-18m の幅の p90/p10。交差点で広い区間が混じるほど大きい。"""
+    samples = width.get("samples") or []
+    if len(samples) < 10:
+        return None
+    values = np.asarray([item["width_m"] for item in samples], dtype=np.float64)
+    low = max(float(np.percentile(values, 10)), 0.1)
+    return float(np.percentile(values, 90)) / low
+
 
 CLASS_LABEL = {
     "narrow": "狭(〜3.5)",
@@ -225,9 +237,13 @@ def main(argv: list[str] | None = None) -> int:
         raw_width = result["width"].get("width_m")
         rules = road_vlm.scene_rules(vlm or {})
         result["width"]["scene_rules"] = rules
+        spread = _spread_ratio(result["width"])
+        result["width"]["spread_ratio"] = round(spread, 2) if spread is not None else None
+        # ばらつきが小さい（一様な道路）なら補正しない。交差点の混入時だけ引く。
+        need_bias = spread is None or spread > BIAS_SPREAD_RATIO
         if (
             args.narrow_bias > 0
-            and rules["bias"]
+            and need_bias
             and raw_width is not None
             and raw_width < NARROW_BIAS_BELOW_M
         ):
