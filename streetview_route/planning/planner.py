@@ -323,13 +323,15 @@ class Planner:
         target = density.target_images
         if target <= 0 and density.interval_m > 0:
             target = int(total // max(1.0, density.interval_m)) + 1
+        # 枚数指定なら target から間隔を決める（interval_m は入力値で target と無関係）。
+        interval = 0.0 if density.target_images > 0 else density.interval_m
         walked = march(
             point_at=point_at,
             probe=probe,
             project=project,
             config=MarchConfig(
                 total_m=total,
-                interval_m=density.interval_m,
+                interval_m=interval,
                 target_images=int(density.max_images if target > density.max_images else target),
                 radius_m=image_params.radius_m,
             ),
