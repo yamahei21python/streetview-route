@@ -5,8 +5,8 @@ import math
 
 import pytest
 
-from svr.core.sampler import build_samples
-from svr.core.types import DensityConfig, LegGeometry, RouteGeometry
+from streetview_route.domain.sampler import build_samples
+from streetview_route.domain.types import DensityConfig, LegGeometry, RouteGeometry
 
 M_PER_DEG = 111320.0
 

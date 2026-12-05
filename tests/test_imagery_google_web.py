@@ -13,16 +13,16 @@ from typing import Any
 import httpx
 import pytest
 
-from svr.core.errors import ConfigError
-from svr.core.imagery.base import ProviderError
-from svr.core.imagery.google_web import (
+from streetview_route.domain.errors import ConfigError
+from streetview_route.providers.base import ProviderError
+from streetview_route.providers.google_web import (
     ATTRIBUTION,
     PHOTO_ATTRIBUTION,
     THUMB_URL,
     GoogleWebSource,
     parse_image_size,
 )
-from svr.core.types import SamplePoint
+from streetview_route.domain.types import SamplePoint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "config.yaml"
@@ -407,7 +407,7 @@ def test_context_creation_failure_is_config_error_and_closes_browser() -> None:
 
 
 def test_launch_failure_stops_playwright(monkeypatch: pytest.MonkeyPatch) -> None:
-    from svr.core.imagery import google_web as gw
+    from streetview_route.providers import google_web as gw
 
     class FakePW:
         def __init__(self) -> None:

@@ -8,10 +8,10 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
-from svr.api.routes_client import FIELD_MASK, RoutesClientImpl
-from svr.api.streetview_client import STREETVIEW_IMAGE_URL, StreetViewClientImpl
-from svr.core.errors import MissingKeyError, RouteError, StreetViewError
-from svr.core.types import ImageParams, Place, Point, RouteGeometry, SamplePoint
+from streetview_route.providers.routes import FIELD_MASK, RoutesClientImpl
+from streetview_route.providers.streetview import STREETVIEW_IMAGE_URL, StreetViewClientImpl
+from streetview_route.domain.errors import MissingKeyError, RouteError, StreetViewError
+from streetview_route.domain.types import ImageParams, Place, Point, RouteGeometry, SamplePoint
 
 
 class FakeGeo:

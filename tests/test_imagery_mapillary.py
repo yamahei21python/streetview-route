@@ -4,10 +4,10 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from svr.core.errors import MissingKeyError
-from svr.core.imagery.base import ProviderError
-from svr.core.imagery.mapillary import MapillarySource, split_bbox
-from svr.core.types import LegGeometry, RouteGeometry, SamplePoint
+from streetview_route.domain.errors import MissingKeyError
+from streetview_route.providers.base import ProviderError
+from streetview_route.providers.mapillary import MapillarySource, split_bbox
+from streetview_route.domain.types import LegGeometry, RouteGeometry, SamplePoint
 
 TOKEN = "test-mapillary-token"
 

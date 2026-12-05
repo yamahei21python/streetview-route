@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from svr.core.objective import ObjectiveWeights, score_samples
+from streetview_route.domain.objective import ObjectiveWeights, score_samples
 
 
 @dataclass

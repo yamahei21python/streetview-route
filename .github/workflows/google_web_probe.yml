@@ -43,7 +43,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[free]"
       - name: Build samples (no probe)
-        run: python scripts/samples_job.py
+        run: python -m streetview_route samples
       - name: Upload samples
         uses: actions/upload-artifact@v4
         with:
@@ -92,7 +92,7 @@ jobs:
           name: plan
           path: out/ci
       - name: Probe, fetch, store (shard ${{ matrix.shard }})
-        run: python scripts/shard_job.py
+        run: python -m streetview_route shard
       - name: Upload fragment
         uses: actions/upload-artifact@v4
         with:
@@ -128,4 +128,4 @@ jobs:
           path: out/ci
           merge-multiple: true
       - name: Merge and publish
-        run: python scripts/merge_job.py
+        run: python -m streetview_route merge

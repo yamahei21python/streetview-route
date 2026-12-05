@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from svr.core.budget_guard import BudgetGuard
-from svr.core.errors import BudgetExceeded, ConfigError, StorageError
-from svr.core.store import PlanStore
-from svr.core.types import (
+from streetview_route.infra.budget import BudgetGuard
+from streetview_route.domain.errors import BudgetExceeded, ConfigError, StorageError
+from streetview_route.infra.store import PlanStore
+from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
     LegGeometry,

@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import pytest
 
-from svr.core.errors import BudgetExceeded, ConfigError, StorageError
-from svr.core.imagery.base import ImageRef, PanoHit, ProviderError
-from svr.core.planner import Planner
-from svr.core.types import (
+from streetview_route.domain.errors import BudgetExceeded, ConfigError, StorageError
+from streetview_route.providers.base import ImageRef, PanoHit, ProviderError
+from streetview_route.planning.planner import Planner
+from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
     LegGeometry,

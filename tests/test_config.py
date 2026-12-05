@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from svr.config import (
+from streetview_route.config import (
     budget_limits_from_config,
     density_from_config,
     image_params_from_config,
@@ -15,8 +15,8 @@ from svr.config import (
     pricing_from_config,
     route_from_config,
 )
-from svr.core.errors import ConfigError
-from svr.core.types import DensityConfig, ImageParams
+from streetview_route.domain.errors import ConfigError
+from streetview_route.domain.types import DensityConfig, ImageParams
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_CONFIG = REPO_ROOT / "config.yaml"

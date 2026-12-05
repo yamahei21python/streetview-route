@@ -1,7 +1,7 @@
-"""U-cli: `scripts/plan.py` のテスト。
+"""U-cli: `streetview_route.apps.cli.plan` のテスト。
 
-`scripts` は package ではないので spec から読む。HTTP は httpx.MockTransport のみ
-（実ネットワーク禁止）。画像エンドポイントへの fetch が起きないことを URL 集合で検証する。
+HTTP は httpx.MockTransport のみ（実ネットワーク禁止）。
+画像エンドポイントへの fetch が起きないことを URL 集合で検証する。
 """
 from __future__ import annotations
 
@@ -13,19 +13,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from svr.api.routes_client import RoutesClientImpl
-from svr.config import load_config
-from svr.core.errors import ConfigError
+from streetview_route.providers.routes import RoutesClientImpl
+from streetview_route.config import load_config
+from streetview_route.domain.errors import ConfigError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PLAN_PATH = REPO_ROOT / "scripts" / "plan.py"
 CONFIG_PATH = REPO_ROOT / "config.yaml"
 
-_spec = importlib.util.spec_from_file_location("plan_cli", PLAN_PATH)
-assert _spec is not None and _spec.loader is not None
-plan_cli = importlib.util.module_from_spec(_spec)
-sys.modules["plan_cli"] = plan_cli
-_spec.loader.exec_module(plan_cli)
+from streetview_route.apps.cli import plan as plan_cli  # noqa: E402
 
 API_KEY = "test-key"
 ORIGIN = "35.70000,139.70000"

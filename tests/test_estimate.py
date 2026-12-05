@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from svr.config import load_config, pricing_from_config
-from svr.core.estimate import (
+from streetview_route.config import load_config, pricing_from_config
+from streetview_route.planning.estimate import (
     ATTRIBUTION,
     FREE_NOTE,
     IMAGE_PRICE_KEY,
@@ -16,7 +16,7 @@ from svr.core.estimate import (
     build_estimate,
     render_summary,
 )
-from svr.core.types import (
+from streetview_route.domain.types import (
     DensityConfig,
     LegGeometry,
     PlanResult,

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from svr.core.errors import ConfigError, StorageError
-from svr.core.r2 import R2Settings, R2Uploader, r2_from_config
+from streetview_route.domain.errors import ConfigError, StorageError
+from streetview_route.infra.r2 import R2Settings, R2Uploader, r2_from_config
 
 CFG = {
     "storage": {

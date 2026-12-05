@@ -5,8 +5,8 @@ import math
 
 import pytest
 
-from svr.core.geo import EARTH_RADIUS_M, GeoMathImpl
-from svr.core.types import Point
+from streetview_route.domain.geo import EARTH_RADIUS_M, GeoMathImpl
+from streetview_route.domain.types import Point
 
 
 # ---------------------------------------------------------------- 自前エンコーダ

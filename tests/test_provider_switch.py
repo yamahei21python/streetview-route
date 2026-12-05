@@ -14,15 +14,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from svr.config import (
+from streetview_route.config import (
     load_config,
     provider_from_config,
     providers_from_config,
 )
-from svr.core.imagery.base import ImageRef, PanoHit
-from svr.core.planner import Planner
-from svr.core.store import PlanStore
-from svr.core.types import (
+from streetview_route.providers.base import ImageRef, PanoHit
+from streetview_route.planning.planner import Planner
+from streetview_route.infra.store import PlanStore
+from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
     LegGeometry,
@@ -203,7 +203,7 @@ def test_config_default_provider_is_google_static() -> None:
 
 
 def test_config_provider_is_required() -> None:
-    from svr.core.errors import ConfigError
+    from streetview_route.domain.errors import ConfigError
 
     with pytest.raises(ConfigError) as excinfo:
         provider_from_config({"route": {}})
@@ -211,7 +211,7 @@ def test_config_provider_is_required() -> None:
 
 
 def test_providers_config_requires_keys() -> None:
-    from svr.core.errors import ConfigError
+    from streetview_route.domain.errors import ConfigError
 
     cfg = load_config(CONFIG_PATH)
     broken = json.loads(json.dumps(cfg))

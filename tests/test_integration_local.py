@@ -8,14 +8,14 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from svr.api.routes_client import RoutesClientImpl
-from svr.api.streetview_client import StreetViewClientImpl
-from svr.core.budget_guard import BudgetGuard
-from svr.core.errors import BudgetExceeded
-from svr.core.geo import GeoMathImpl
-from svr.core.planner import Planner
-from svr.core.store import PlanStore
-from svr.core.types import DensityConfig, ImageParams, Place
+from streetview_route.providers.routes import RoutesClientImpl
+from streetview_route.providers.streetview import StreetViewClientImpl
+from streetview_route.infra.budget import BudgetGuard
+from streetview_route.domain.errors import BudgetExceeded
+from streetview_route.domain.geo import GeoMathImpl
+from streetview_route.planning.planner import Planner
+from streetview_route.infra.store import PlanStore
+from streetview_route.domain.types import DensityConfig, ImageParams, Place
 
 API_KEY = "test-key"
 CONFIG = {"route": {"traffic_model": "TRAFFIC_FREE"}}

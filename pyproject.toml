@@ -11,6 +11,9 @@ dependencies = [
   "pyyaml>=6.0",
 ]
 
+[project.scripts]
+streetview-route = "streetview_route.__main__:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 # R7: 無料モード google_web 専用。本番（google_static）の依存は増やさない。
@@ -21,7 +24,21 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["svr", "svr.core", "svr.core.imagery", "svr.api"]
+# `svr` は互換 shim。実体は streetview_route 側に置く。
+packages = [
+  "streetview_route",
+  "streetview_route.domain",
+  "streetview_route.planning",
+  "streetview_route.providers",
+  "streetview_route.infra",
+  "streetview_route.apps",
+  "streetview_route.apps.cli",
+  "streetview_route.jobs",
+  "svr",
+  "svr.core",
+  "svr.core.imagery",
+  "svr.api",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

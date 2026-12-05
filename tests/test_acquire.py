@@ -14,7 +14,7 @@ import httpx
 import pytest
 import yaml
 
-from svr.core.acquire import (
+from streetview_route.planning.acquire import (
     ITEM_FAILED,
     ITEM_SAVED,
     ITEM_SKIPPED,
@@ -23,19 +23,19 @@ from svr.core.acquire import (
     load_plan_json,
     plan_from_estimate,
 )
-from svr.core.budget_guard import BudgetGuard
-from svr.core.errors import BudgetExceeded, ConfigError, StorageError
-from svr.core.store import (
+from streetview_route.infra.budget import BudgetGuard
+from streetview_route.domain.errors import BudgetExceeded, ConfigError, StorageError
+from streetview_route.infra.store import (
     BLOB_API_VERSION,
     VercelBlobBackend,
     PlanStore,
     upload_blob,
 )
-from svr.core.types import DensityConfig, PlanResult, RouteGeometry, SamplePoint
+from streetview_route.domain.types import DensityConfig, PlanResult, RouteGeometry, SamplePoint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "config.yaml"
-FETCH_PATH = REPO_ROOT / "scripts" / "fetch.py"
+FETCH_PATH = REPO_ROOT / "streetview_route" / "apps" / "cli" / "fetch.py"
 
 _spec = importlib.util.spec_from_file_location("fetch_cli", FETCH_PATH)
 assert _spec is not None and _spec.loader is not None
@@ -813,7 +813,7 @@ def test_non_image_content_type_is_failed(tmp_path: Path) -> None:
     assert "content-type" in manifest["items"][0]["error"]
     assert not (plan_path.parent / "images" / "0000.jpg").exists()
     # 課金記録なし（state は init で作られるが、image の used は 0 のまま）
-    from svr.core.budget_guard import BudgetGuard
+    from streetview_route.infra.budget import BudgetGuard
 
     guard = BudgetGuard(
         tmp_path / "budget_state.json", daily_limit=100, monthly_limit=1000
@@ -927,7 +927,7 @@ def test_upload_raises_when_saved_file_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # manifest は saved なのに実体が無い。黙って飛ばすと欠損が見えない。
-    from svr.core.acquire import AcquisitionItem, AcquisitionResult
+    from streetview_route.planning.acquire import AcquisitionItem, AcquisitionResult
 
     monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "token")
     dest = tmp_path / "run"

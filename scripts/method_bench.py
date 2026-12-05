@@ -13,9 +13,10 @@ import httpx
 from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
-from shard_job import (  # noqa: E402
+from streetview_route.settings import find_project_root
+
+ROOT = find_project_root()
+from streetview_route.apps.cli.shard import (  # noqa: E402
     UA,
     choose_heading,
     route_forward_heading,
@@ -33,15 +34,13 @@ METHODS = ("R", "F", "S", "G", "L")
 
 
 def load_plan_cli():
-    spec = importlib.util.spec_from_file_location("svr_plan_cli", ROOT / "scripts" / "plan.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    from streetview_route.apps.cli import plan as plan_module
+
+    return plan_module
 
 
 def route_points(route):
-    from svr.core.geo import GeoMathImpl
+    from streetview_route.domain.geo import GeoMathImpl
 
     geo = GeoMathImpl()
     points, cumulative = [], []
@@ -82,7 +81,7 @@ def seq_heading(client, key, points, cumulative, sample, forward):
         d = min(max(sample.distance_m, 0.0), geo_cum[-1])
         a = max(0.0, d - span)
         b = min(geo_cum[-1], d + span)
-        from svr.core.geo import GeoMathImpl
+        from streetview_route.domain.geo import GeoMathImpl
 
         geo = GeoMathImpl()
         pa, _ = geo.point_at_distance(geo_points, geo_cum, a)
@@ -181,7 +180,7 @@ def main() -> int:
                     [plan_cli.parse_place(f"{w[0]},{w[1]}") for w in ways],
                     "WALK",
                     plan_cli.build_density(cfg),
-                    __import__("svr.config", fromlist=["image_params_from_config"]).image_params_from_config(cfg),
+                    __import__("streetview_route.config", fromlist=["image_params_from_config"]).image_params_from_config(cfg),
                 )
             finally:
                 closer = getattr(source, "close", None)

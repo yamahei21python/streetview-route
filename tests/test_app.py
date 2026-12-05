@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from svr.core.types import (
+from streetview_route.domain.types import (
     DensityConfig,
     LegGeometry,
     PlanResult,
