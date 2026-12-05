@@ -192,44 +192,16 @@ function syncDensityInputs() {
   el.intervalM.disabled = countMode;
 }
 
-function effectiveInterval(plan) {
-  const distances = (plan.samples || [])
-    .filter(function (s) {
-      return s.kind === "interval";
-    })
-    .map(function (s) {
-      return Number(s.distance_m);
-    })
-    .sort(function (a, b) {
-      return a - b;
-    });
-  if (distances.length < 2) return null;
-  const gaps = [];
-  for (let i = 1; i < distances.length; i += 1) {
-    const gap = distances[i] - distances[i - 1];
-    if (gap > 0) gaps.push(gap);
-  }
-  if (!gaps.length) return null;
-  gaps.sort(function (a, b) {
-    return a - b;
-  });
-  return gaps[Math.floor(gaps.length / 2)];
-}
-
 // ---------------------------------------------------------------- 計画
 
 function renderPlanResult(plan, estimate) {
   const route = plan.route || {};
   const counts = (estimate.plan && estimate.plan.counts_by_status) || {};
   const holes = estimate.holes || [];
-  const effective = effectiveInterval(plan);
   const requested =
     currentDensityMode() === "count" ? Number(el.targetImages.value) : null;
   const rows = [
-    ["実効間隔", effective === null ? "-" : num(effective, " m")],
-    ["要求枚数", requested === null ? "間隔指定" : num(requested, " 枚")],
-    ["撮像点（重複除く）", num(plan.estimated_images, " 枚")],
-    ["全サンプル", num((plan.samples || []).length, " 点")],
+    ["撮像点", num(plan.estimated_images, " 枚")],
     ["距離", num(route.total_distance_m, " m")],
     [
       "内訳",
@@ -255,16 +227,24 @@ function renderPlanResult(plan, estimate) {
   });
   el.planResult.appendChild(dl);
 
-  const warnings = (estimate.warnings || []).slice();
+  // 内部制約の露出と常時出る定型文は捨てる。人間に見せる意味がある警告だけ残す。
+  const warnings = (estimate.warnings || []).filter(function (warning) {
+    const text = String(warning);
+    return (
+      !/trafficModel/.test(text) &&
+      !/予算残/.test(text) &&
+      !/同じパノラマの重複/.test(text)
+    );
+  });
   if (requested !== null && plan.estimated_images < requested) {
     warnings.unshift(
       "要求 " +
         requested +
-        " 枚に対し " +
+        " 枚 → " +
         plan.estimated_images +
         " 枚（重複 " +
         (counts.duplicate || 0) +
-        " / 予算上限・pano 密度）"
+        "）"
     );
   }
   if (warnings.length) {
