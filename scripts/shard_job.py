@@ -228,6 +228,243 @@ def yaw_url(url: str, yaw: int, size: int | None = None) -> str:
     return url
 
 
+
+# ---------------------------------------------------------------- pano の健全性
+
+# 駅構内・地下の pano は addressComponents に鉄道駅の type が付く。
+# Google の source=outdoor では弾けない（実測: 千駄木駅ホームが OK で返る）。
+# transit_station / bus_station はバス停前の路上 pano にも付くので使わない
+# （実測: 千駄木二丁目 = バス停前の道路が transit_station になった）。
+INDOOR_TYPES = {
+    "subway_station",
+    "train_station",
+    "light_rail_station",
+    "railway_station",
+}
+FALLBACK_STEP_M = 20.0
+FALLBACK_MAX_M = 100.0
+
+
+def tile_metadata(
+    client: httpx.Client,
+    session: str | None,
+    key: str,
+    *,
+    pano: str | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+) -> dict | None:
+    if not session:
+        return None
+    params: dict[str, object] = {"session": session, "key": key}
+    if pano:
+        params["panoId"] = pano
+    elif lat is not None and lng is not None:
+        params["lat"] = lat
+        params["lng"] = lng
+    else:
+        return None
+    try:
+        response = client.get(
+            "https://tile.googleapis.com/v1/streetview/metadata",
+            params=params,
+            timeout=30,
+        )
+        if response.status_code != 200:
+            return None
+        return response.json()
+    except Exception:
+        return None
+
+
+def pano_admin_types(meta: dict | None) -> set[str]:
+    if not meta:
+        return set()
+    return {
+        str(kind)
+        for component in meta.get("addressComponents") or []
+        for kind in component.get("types") or []
+    }
+
+
+def pano_thumb(client: httpx.Client, pano: str, *, size: int = 256, yaw: int = 0) -> bytes | None:
+    try:
+        response = client.get(
+            "https://streetviewpixels-pa.clients6.google.com/v1/thumbnail",
+            params={
+                "cb_client": "maps_sv.tactile",
+                "panoid": pano,
+                "w": size,
+                "h": size,
+                "yaw": yaw,
+                "pitch": 0,
+            },
+            headers={"User-Agent": UA},
+            timeout=30,
+        )
+        if response.status_code != 200:
+            return None
+        return response.content
+    except Exception:
+        return None
+
+
+def sky_ratio(content: bytes | None) -> float | None:
+    """画像上部の「空」の割合。屋内・地下はほぼ 0、路上は 0.4〜0.7。"""
+    if not content or np is None or Image is None:
+        return None
+    try:
+        image = Image.open(io.BytesIO(content)).convert("RGB")
+        array = np.asarray(image, dtype=np.float32) / 255.0
+    except Exception:
+        return None
+    top = array[: max(1, int(array.shape[0] * 0.35))]
+    brightest = top.max(axis=2)
+    chroma = top.max(axis=2) - top.min(axis=2)
+    bright = top.mean(axis=2)
+    return float(((bright > 0.6) & (chroma < 0.28)).mean())
+
+
+# 駅の addressComponents だけでは路上 pano も該当する（実測: 千駄木駅前の道路）。
+# 空が写っていないときだけ「駅構内・地下」と判定する。
+INDOOR_SKY_MAX = 0.10
+
+
+def is_indoor_pano(
+    client: httpx.Client, session: str | None, key: str, pano: str
+) -> bool:
+    meta = tile_metadata(client, session, key, pano=pano)
+    if not (pano_admin_types(meta) & INDOOR_TYPES):
+        return False
+    sky = sky_ratio(pano_thumb(client, pano))
+    return sky is None or sky < INDOOR_SKY_MAX
+
+
+def static_pano(client: httpx.Client, key: str, lat: float, lng: float) -> dict | None:
+    """無料の Street View metadata で最寄り pano を引く（google_web 失敗時の保険）。"""
+    try:
+        response = client.get(
+            "https://maps.googleapis.com/maps/api/streetview/metadata",
+            params={
+                "location": f"{lat:.7f},{lng:.7f}",
+                "radius": 50,
+                "source": "outdoor",
+                "key": key,
+            },
+            timeout=30,
+        )
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        if data.get("status") != "OK" or not data.get("pano_id"):
+            return None
+        location = data.get("location") or {}
+        return {
+            "pano": str(data["pano_id"]),
+            "lat": location.get("lat"),
+            "lng": location.get("lng"),
+            "date": data.get("date"),
+        }
+    except Exception:
+        return None
+
+
+def outdoor_pano_near(
+    client: httpx.Client,
+    session: str | None,
+    key: str,
+    route: RouteGeometry,
+    geo: GeoMathImpl,
+    sample: SamplePoint,
+) -> tuple[dict, float] | None:
+    """撮像点→ルート沿い ±20..100 m の順に、屋外 pano を探す。
+
+    返り値は (pano 情報, 撮像点からの沿い距離差)。駅構内 pano は捨てる。
+    """
+    legs = list(route.legs)
+    ranges: list[tuple[float, float]] = []
+    start = 0.0
+    for leg in legs:
+        cumulative = geo.cumulative_distances(leg.points)
+        ranges.append((start, start + cumulative[-1]))
+        start += cumulative[-1]
+
+    def candidates() -> list[tuple[float, float]]:
+        out = [(sample.lat, sample.lng, 0.0)]
+        for index, (leg_start, leg_end) in enumerate(ranges):
+            if not (leg_start - 1e-6 <= sample.distance_m <= leg_end + 1e-6):
+                continue
+            cumulative = geo.cumulative_distances(legs[index].points)
+            length = cumulative[-1]
+            local = sample.distance_m - leg_start
+            steps = int(FALLBACK_MAX_M // FALLBACK_STEP_M)
+            for step in range(1, steps + 1):
+                for sign in (-1.0, 1.0):
+                    d = local + sign * step * FALLBACK_STEP_M
+                    if d < 0.0 or d > length:
+                        continue
+                    (lat, lng), _heading = geo.point_at_distance(
+                        legs[index].points, cumulative, d
+                    )
+                    out.append((lat, lng, abs(d - local)))
+            break
+        return out
+
+    for lat, lng, shift in candidates():
+        pano = static_pano(client, key, lat, lng)
+        if not pano:
+            continue
+        if is_indoor_pano(client, session, key, pano["pano"]):
+            continue
+        return pano, shift
+    return None
+
+
+def repair_samples(
+    samples: list[SamplePoint],
+    route: RouteGeometry,
+    geo: GeoMathImpl,
+    client: httpx.Client,
+    session: str | None,
+    key: str,
+) -> int:
+    """穴と駅構内 pano を、近傍の屋外 pano で置き換える。
+
+    google_web の probe は駅ホームの pano を返すことがあり、そのまま取得すると
+    電車内の写真になる。metadata で駅施設と分かったら屋外を探し直す。
+    """
+    fixed = 0
+    for item in samples:
+        if item.status == "ok" and item.pano_id:
+            if not is_indoor_pano(client, session, key, item.pano_id):
+                continue
+            reason = "駅構内の pano のため除外"
+        elif item.status == "hole":
+            reason = "google_web で pano が見つからない"
+        else:
+            continue
+        found = outdoor_pano_near(client, session, key, route, geo, item)
+        if found is None:
+            if item.status == "ok":
+                item.status = "hole"
+                item.skip_reason = reason
+                item.image_url = None
+            continue
+        pano, shift = found
+        item.status = "ok"
+        item.pano_id = pano["pano"]
+        item.pano_lat = pano.get("lat")
+        item.pano_lng = pano.get("lng")
+        item.captured_date = pano.get("date")
+        item.skip_reason = (
+            reason + f"（ルート沿い {shift:.0f} m の屋外 pano で代替）"
+            if shift
+            else reason + "（同じ地点の屋外 pano で代替）"
+        )
+        fixed += 1
+    return fixed
+
+
 def road_score(content: bytes) -> float | None:
     """道路らしさ。低いほど道路（下中央が滑らか・低彩度、上中央が明るい）。"""
     if np is None or Image is None:
@@ -404,6 +641,8 @@ def main() -> int:
     params = ImageParams(**data["image_params"])
     _density = DensityConfig(**data.get("density", {}))
 
+    tile_session = create_tile_session(httpx.Client(), os.environ["SVR_SERVER_KEY"])
+
     plan_cli = load_plan_cli()
     planner, _guard, source = plan_cli._wire(
         plan_cli.load_config(ROOT / "config.yaml"),
@@ -413,6 +652,17 @@ def main() -> int:
     try:
         planner._route = route
         planner.probe_samples(assigned, params, probe_cache=False)
+        with httpx.Client() as fix_client:
+            fixed = repair_samples(
+                assigned,
+                route,
+                GeoMathImpl(),
+                fix_client,
+                tile_session,
+                os.environ["SVR_SERVER_KEY"],
+            )
+        if fixed:
+            print(f"shard={shard}/{shards} repaired={fixed}", flush=True)
         planner.mark_duplicates(assigned)
         planner.attach_image_urls(assigned)
     finally:
@@ -420,7 +670,6 @@ def main() -> int:
         if callable(closer):
             closer()
 
-    tile_session = create_tile_session(httpx.Client(), os.environ["SVR_SERVER_KEY"])
     targets = [s for s in assigned if s.status == "ok" and s.image_url]
     print(f"shard={shard}/{shards} assigned={len(assigned)} ok={len(targets)}", flush=True)
 
