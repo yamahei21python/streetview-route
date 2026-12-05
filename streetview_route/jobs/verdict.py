@@ -26,7 +26,9 @@ PRESETS: dict[str, Vehicle] = {
     "large": Vehicle("大型", 2.49, 3.80, 12.00, 10.00),
 }
 
-RISK_ORDER = {"pass": 0, "caution": 1, "blocked": 2, "unknown": 0}
+# unknown は「測れていない」。pass と同じ扱いにすると「通行可」と誤表示するので
+# pass より上、caution より下に置く。
+RISK_ORDER = {"pass": 0, "unknown": 1, "caution": 2, "blocked": 3}
 
 
 def judge_sample(

@@ -18,6 +18,7 @@ from typing import Protocol
 
 from streetview_route.domain.errors import ConfigError
 from streetview_route.domain.objective import ObjectiveWeights, score_samples
+from streetview_route.domain.geo import project_on_polyline
 from streetview_route.planning.pano_march import MarchConfig, march
 from streetview_route.planning.session import PlanningSession
 from streetview_route.providers.base import ImageSource, PanoHit, ProviderError
@@ -365,30 +366,13 @@ class Planner:
         lat: float,
         lng: float,
     ) -> tuple[float, float]:
-        """(ルートからの距離, 沿い距離)。局所平面近似で線分に投影する。"""
-        import math
-
-        lat0 = math.radians(points[0][0])
-        mx = math.cos(lat0) * math.pi / 180 * 6371008.8
-        my = math.pi / 180 * 6371008.8
-        px, py = lng * mx, lat * my
-        best_distance = math.inf
-        best_along = 0.0
-        for i in range(len(points) - 1):
-            ax, ay = points[i][1] * mx, points[i][0] * my
-            bx, by = points[i + 1][1] * mx, points[i + 1][0] * my
-            dx, dy = bx - ax, by - ay
-            length2 = dx * dx + dy * dy
-            if length2 <= 1e-9:
-                distance = math.hypot(px - ax, py - ay)
-                t = 0.0
-            else:
-                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
-                distance = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-            if distance < best_distance:
-                best_distance = distance
-                best_along = cumulative[i] + t * (cumulative[i + 1] - cumulative[i])
-        return best_distance, best_along
+        """(ルートからの距離, 沿い距離)。domain.geo に委譲。"""
+        return project_on_polyline(
+            (lat, lng),
+            points,
+            cumulative=cumulative,
+            origin_lat=points[0][0],
+        )
 
     def _probe_session(self, session: PlanningSession, probe_cache: bool) -> None:
         """無料 metadata probe（store cache + 同一計画内 memo）。"""

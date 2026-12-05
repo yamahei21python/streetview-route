@@ -179,3 +179,68 @@ class GeoMathImpl:
     @staticmethod
     def _same_point(a: Point, b: Point) -> bool:
         return a[0] == b[0] and a[1] == b[1]
+
+
+# ---------------------------------------------------------------- 線分・投影
+# 局所平面近似。基準緯度を引数で受ける（呼び出し元によって基準が違うため）。
+
+
+def _local_scales(origin_lat: float) -> tuple[float, float]:
+    mx = math.cos(math.radians(origin_lat)) * math.pi / 180.0 * EARTH_RADIUS_M
+    my = math.pi / 180.0 * EARTH_RADIUS_M
+    return mx, my
+
+
+def point_segment_distance_m(
+    point: Point,
+    a: Point,
+    b: Point,
+    *,
+    origin_lat: float | None = None,
+) -> float:
+    """点と線分の距離（m）。origin_lat 省略時は点の緯度を基準にする。"""
+    lat0 = point[0] if origin_lat is None else origin_lat
+    mx, my = _local_scales(lat0)
+    px, py = point[1] * mx, point[0] * my
+    ax, ay = a[1] * mx, a[0] * my
+    bx, by = b[1] * mx, b[0] * my
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    if length2 <= 1e-9:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def project_on_polyline(
+    point: Point,
+    points: Sequence[Point],
+    *,
+    cumulative: Sequence[float] | None = None,
+    origin_lat: float | None = None,
+) -> tuple[float, float]:
+    """ポリラインへの投影。(ルートからの距離, 沿い距離) を返す。"""
+    if len(points) < 2:
+        return math.inf, 0.0
+    if cumulative is None:
+        cumulative = GeoMathImpl().cumulative_distances(points)
+    lat0 = points[0][0] if origin_lat is None else origin_lat
+    mx, my = _local_scales(lat0)
+    px, py = point[1] * mx, point[0] * my
+    best_distance = math.inf
+    best_along = 0.0
+    for i in range(len(points) - 1):
+        ax, ay = points[i][1] * mx, points[i][0] * my
+        bx, by = points[i + 1][1] * mx, points[i + 1][0] * my
+        dx, dy = bx - ax, by - ay
+        length2 = dx * dx + dy * dy
+        if length2 <= 1e-9:
+            distance = math.hypot(px - ax, py - ay)
+            t = 0.0
+        else:
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+            distance = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+        if distance < best_distance:
+            best_distance = distance
+            best_along = cumulative[i] + t * (cumulative[i + 1] - cumulative[i])
+    return best_distance, best_along

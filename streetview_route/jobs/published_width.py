@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import math
+
+from streetview_route.domain.geo import point_segment_distance_m
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -109,18 +111,8 @@ def _meters(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 
 def _segment_m(point, a, b) -> float:
-    lat0 = math.radians(point[0])
-    mx = math.cos(lat0) * math.pi / 180 * EARTH_RADIUS_M
-    my = math.pi / 180 * EARTH_RADIUS_M
-    px, py = point[1] * mx, point[0] * my
-    ax, ay = a[1] * mx, a[0] * my
-    bx, by = b[1] * mx, b[0] * my
-    dx, dy = bx - ax, by - ay
-    length2 = dx * dx + dy * dy
-    if length2 <= 1e-9:
-        return math.hypot(px - ax, py - ay)
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+    """点と線分の距離（m）。domain.geo に委譲。"""
+    return point_segment_distance_m(point, a, b)
 
 
 def way_distance_m(point, road: PublishedRoad) -> float:

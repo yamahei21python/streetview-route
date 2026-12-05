@@ -68,12 +68,31 @@ def test_height_equal_is_caution_boundary() -> None:
     assert result["risk"] == "caution"
 
 
-def test_route_all_unknown_currently_falls_back_to_pass() -> None:
-    """現状の記録: unknown だけのルートは pass になる（安全側ではない）。
-
-    仕様変更（unknown を残す）は別 PR。ここでは現状を固定して回帰を検知する。
-    """
+def test_route_with_unknown_is_not_pass() -> None:
+    """幅が測れない区間を含むルートを「通行可」にしない。"""
     result = judge_route(
         [{"seq": 0, "width": {"width_m": None}, "overhead": {}}], TRUCK
     )
-    assert result["risk"] == "pass"
+    assert result["risk"] == "unknown"
+
+
+def test_route_unknown_plus_pass_is_unknown() -> None:
+    result = judge_route(
+        [
+            {"seq": 0, "width": {"width_m": 6.0}, "overhead": {}},
+            {"seq": 1, "width": {"width_m": None}, "overhead": {}},
+        ],
+        TRUCK,
+    )
+    assert result["risk"] == "unknown"
+
+
+def test_route_caution_beats_unknown() -> None:
+    result = judge_route(
+        [
+            {"seq": 0, "width": {"width_m": 2.2}, "overhead": {}},
+            {"seq": 1, "width": {"width_m": None}, "overhead": {}},
+        ],
+        TRUCK,
+    )
+    assert result["risk"] == "caution"

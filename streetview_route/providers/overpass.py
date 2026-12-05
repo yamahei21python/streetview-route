@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from streetview_route.domain.geo import point_segment_distance_m
+
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 UA = "SVR-road-audit/0.1 (personal use)"
 EARTH_RADIUS_M = 6371008.8
