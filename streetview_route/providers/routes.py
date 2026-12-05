@@ -125,7 +125,10 @@ class RoutesClientImpl:
         key_env: str = DEFAULT_SERVER_KEY_ENV,
         timeout_s: float = 30.0,
         streetview: StreetViewClientImpl | None = None,
+        max_intermediates: int = MAX_INTERMEDIATES,
     ) -> None:
+        if max_intermediates <= 0:
+            raise ValueError(f"max_intermediates は正の整数: {max_intermediates!r}")
         self._geo = geo
         self._client = client
         self._owns_client = client is None
@@ -133,6 +136,7 @@ class RoutesClientImpl:
         self._key_env = key_env
         self._timeout_s = timeout_s
         self._streetview = streetview
+        self._max_intermediates = max_intermediates
 
     # ------------------------------------------------------------ 所有権
 
@@ -173,9 +177,10 @@ class RoutesClientImpl:
             raise ValueError(f"travel_mode は {TRAVEL_MODES} のいずれか: {travel_mode!r}")
         if traffic_model not in TRAFFIC_MODELS:
             raise ValueError(f"traffic_model は {TRAFFIC_MODELS} のいずれか: {traffic_model!r}")
-        if len(intermediates) > MAX_INTERMEDIATES:
+        if len(intermediates) > self._max_intermediates:
             raise ValueError(
-                f"intermediates は最大 {MAX_INTERMEDIATES} 件。{len(intermediates)} 件指定された"
+                f"intermediates は最大 {self._max_intermediates} 件。"
+                f"{len(intermediates)} 件指定された"
             )
 
         body = self._build_body(origin, destination, intermediates, travel_mode, traffic_model)

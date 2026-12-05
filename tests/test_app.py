@@ -295,7 +295,8 @@ def test_plan_rejects_too_many_waypoints(
     body = _plan_body()
     body["waypoints"] = [{"lat": 35.7, "lng": 139.7 + i / 1000} for i in range(6)]
     response = test_client.post("/api/plan", json=body)
-    assert response.status_code == 422
+    # 上限は config.route.max_waypoints。固定の Pydantic max_length では判定しない。
+    assert response.status_code == 400
     assert "多すぎる" in response.json()["detail"]
     assert runner.calls == []
 

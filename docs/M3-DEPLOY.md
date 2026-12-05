@@ -3,7 +3,7 @@
 ## 1. 構成
 
 ```
-Cloudflare Pages: svr-route-gallery
+Cloudflare Pages: streetview-route
   index.html / app.js / style.css / config.json
   functions/_middleware.js        Basic Auth（全リクエスト）
   functions/r2/[[path]].js        R2 を same-origin で返す
@@ -14,14 +14,14 @@ Cloudflare R2: svr-route（private。r2.dev は無効）
 ```
 
 - 画像は R2。Pages は 5 ファイルだけなので 20,000 ファイル制限と無関係。
-- ブラウザは `https://svr-route-gallery.pages.dev/` だけ見る。
+- ブラウザは `https://streetview-route.pages.dev/` だけ見る。
 - manifest も画像も `/r2/*` 経由。Basic Auth の内側。
 - `latest/manifest.json` は `fetch.py --upload-r2` のたびに上書き。
   **新しい run を追加しても Pages の再デプロイは不要**。
 
 ## 2. URL とパスワード
 
-- URL: https://svr-route-gallery.pages.dev/
+- URL: https://streetview-route.pages.dev/
 - Basic Auth:
   - ユーザー名: 任意（`svr` など）
   - パスワード: Cloudflare の secret `VIEWER_PASSWORD`（値はリポジトリに置かない）
@@ -31,9 +31,9 @@ Cloudflare R2: svr-route（private。r2.dev は無効）
 
 ```bash
 cd viewer
-wrangler pages project create svr-route-gallery --production-branch main
-printf 'NEW_PASSWORD\n' | wrangler pages secret put VIEWER_PASSWORD --project-name svr-route-gallery
-wrangler pages deploy . --project-name svr-route-gallery --branch main
+wrangler pages project create streetview-route --production-branch main
+printf 'NEW_PASSWORD\n' | wrangler pages secret put VIEWER_PASSWORD --project-name streetview-route
+wrangler pages deploy . --project-name streetview-route --branch main
 ```
 
 - `viewer/wrangler.toml` に R2 binding（`BUCKET` → `svr-route`）を書く。
@@ -43,8 +43,8 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 
 ```bash
 cd viewer
-printf 'new-password\n' | wrangler pages secret put VIEWER_PASSWORD --project-name svr-route-gallery
-wrangler pages deploy . --project-name svr-route-gallery --branch main
+printf 'new-password\n' | wrangler pages secret put VIEWER_PASSWORD --project-name streetview-route
+wrangler pages deploy . --project-name streetview-route --branch main
 ```
 
 - secret の反映はデプロイ後に行う（キャッシュ回避のため再デプロイ）。
@@ -66,7 +66,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 ## 7. viewer の表示先
 
 - `viewer/config.json` が `/r2/latest/manifest.json` を指す。
-- 明示指定: `https://svr-route-gallery.pages.dev/?manifest=/r2/runs/<run>/manifest.json`
+- 明示指定: `https://streetview-route.pages.dev/?manifest=/r2/runs/<run>/manifest.json`
 - ローカル FastAPI では `/r2/*` が無いので、自動で `/api/manifest` にフォールバックする。
 
 ## 8. 更新フロー
@@ -84,7 +84,7 @@ wrangler pages deploy . --project-name svr-route-gallery --branch main
 viewer 自体を変えたときだけ再デプロイ:
 
 ```bash
-cd viewer && wrangler pages deploy . --project-name svr-route-gallery --branch main
+cd viewer && wrangler pages deploy . --project-name streetview-route --branch main
 ```
 
 ## 9. 注意

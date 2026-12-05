@@ -223,8 +223,8 @@ cache key に使う字段（`streetview_route/{domain,planning,infra}/store.py` 
 | M3 acquire / Blob backend | 実装 + test 済（`streetview_route/{domain,planning,infra}/acquire.py`、`streetview_route/apps/cli/fetch.py`、`tests/test_acquire.py`）。画像取得は google_web で実測済。Blob 実通信は未（token 未設定） |
 | M3 viewer | 計画 UI に変更（画像表示は削除）。`/viewer/`、地図クリック、見積、Pages デプロイ済 |
 | M3 R2 保存 | 実装 + 実測済（`streetview_route/{domain,planning,infra}/r2.py`、`fetch.py --upload-r2`）。16 枚 + manifest を PUT/GET 確認。R2 は private |
-| M3 公開 | **デプロイ済** `https://svr-route-gallery.pages.dev/`。Pages Functions の Basic Auth + `/r2/*` プロキシ。パスワードは secret |
-| M4 計画 API | **デプロイ済** `https://svr-route-api.vercel.app`。Pages から `/api/plan` をプロキシ。token 必須、google_static のみ、computeRoutes 1 回 |
+| M3 公開 | **デプロイ済** `https://streetview-route.pages.dev/`。Pages Functions の Basic Auth + `/r2/*` プロキシ。パスワードは secret |
+| M4 計画 API | **デプロイ済** `https://streetview-route.vercel.app`。Pages から `/api/plan` をプロキシ。token 必須、google_static のみ、computeRoutes 1 回 |
 | M4 計画 UI | 住所入力 + 地図クリック（開始/経由地/終点）。計画ルートと点を地図に描画 |
 | M4 Web 取得 | Pages Function → google_static → R2。サムネイル・個別 DL・ZIP。1 回 20 枚ずつ |
 | M4 GHA matrix | plan / shard x N / merge。probe を分割し、画像GETは shard 内 8 並列 |

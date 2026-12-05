@@ -4,7 +4,7 @@
 env:
   SVR_API_TOKEN   Vercel の API token
   GEMINI_API_KEY  Google AI Studio key
-  SVR_API_BASE    既定 https://svr-route-api.vercel.app
+  SVR_API_BASE    既定 https://streetview-route.vercel.app
 """
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def gemini_pick(client: httpx.Client, key: str, pano: str, base: int) -> tuple[i
 def main() -> int:
     api = os.environ["SVR_API_TOKEN"]
     key = os.environ["GEMINI_API_KEY"]
-    base_url = os.environ.get("SVR_API_BASE", "https://svr-route-api.vercel.app")
+    base_url = os.environ.get("SVR_API_BASE", "https://streetview-route.vercel.app")
     all_conf = []
     changed = 0
     total = 0

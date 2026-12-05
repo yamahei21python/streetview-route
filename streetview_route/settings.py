@@ -96,24 +96,19 @@ class Settings:
         return self.out_root / ".cache"
 
     def load_config(self) -> dict[str, Any]:
-        """config.yaml を読み、mapping であることだけ確かめる。
+        """config.yaml を読んで検証する。実装は config.load_config に一本化する。
 
-        yaml は遅延 import。settings を import するだけのジョブ（GHA merge）には
-        PyYAML を要求しない。
+        import を関数内に置くのは、settings を import するだけのジョブ
+        （GHA merge など）に PyYAML を要求しないため。
         """
-        import yaml
+        from streetview_route.config import load_config
 
         try:
-            text = self.config_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ConfigError(f"config.yaml を読めない: {self.config_path}") from exc
-        try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            raise ConfigError(f"config.yaml の YAML が不正: {exc}") from exc
-        if not isinstance(data, dict):
-            raise ConfigError("config.yaml の最上位が mapping でない")
-        return data
+            return load_config(self.config_path)
+        except ConfigError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 読込経路を 1 つに保つ
+            raise ConfigError(f"config.yaml を読めない: {self.config_path}: {exc}") from exc
 
 
 def default_settings() -> Settings:

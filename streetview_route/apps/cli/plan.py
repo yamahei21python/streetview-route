@@ -259,6 +259,7 @@ def _wire(
     selected = provider if provider is not None else provider_from_config(cfg)
     client = httpx.Client(transport=transport) if transport is not None else None
     key_env = providers["google_static"]["key_env"]
+    max_waypoints = route_from_config(cfg)["max_waypoints"]
     streetview = StreetViewClientImpl(client=client, key_env=key_env, timeout_s=TIMEOUT_S)
     routes: RoutesClient = RoutesClientImpl(
         geo,
@@ -266,6 +267,7 @@ def _wire(
         key_env=key_env,
         timeout_s=TIMEOUT_S,
         streetview=streetview,
+        max_intermediates=max_waypoints,
     )
     if route_counter is not None:
         routes = route_counter.attach(routes)

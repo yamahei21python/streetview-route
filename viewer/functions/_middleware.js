@@ -26,7 +26,7 @@ export async function onRequest(context) {
     return new Response("Authentication required", {
       status: 401,
       headers: {
-        "WWW-Authenticate": 'Basic realm="svr-route", charset="UTF-8"',
+        "WWW-Authenticate": 'Basic realm="streetview-route", charset="UTF-8"',
         "Cache-Control": "no-store",
       },
     });

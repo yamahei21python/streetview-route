@@ -6,9 +6,9 @@
 
 ```
 ブラウザ
-  → https://svr-route-gallery.pages.dev/        （Basic Auth）
+  → https://streetview-route.pages.dev/        （Basic Auth）
      /api/plan  Pages Function                  （API_BASE / API_TOKEN を付与）
-       → https://svr-route-api.vercel.app/api/plan （FastAPI / Vercel）
+       → https://streetview-route.vercel.app/api/plan （FastAPI / Vercel）
           - X-API-Token 必須
           - provider は google_static のみ
           - computeRoutes 1 回 + 無料 metadata
@@ -20,8 +20,8 @@
 
 ## 2. Vercel
 
-- Project: `svr-route-api`
-- URL: https://svr-route-api.vercel.app
+- Project: `streetview-route`
+- URL: https://streetview-route.vercel.app
 - Entrypoint: ルートの `app.py`（FastAPI を Vercel が自動検出）
 - Environment（Production）:
 
@@ -45,7 +45,7 @@ vercel deploy --prod
 
 - `viewer/functions/api/plan.js` が同一オリジンの `/api/plan` を受ける。
 - Pages secrets:
-  - `API_BASE` = `https://svr-route-api.vercel.app`
+  - `API_BASE` = `https://streetview-route.vercel.app`
   - `API_TOKEN` = Vercel の `SVR_API_TOKEN` と同じ値
 - Basic Auth（`VIEWER_PASSWORD`）は既存のまま。`/api/plan` にも掛かる。
 
@@ -53,7 +53,7 @@ vercel deploy --prod
 
 ```bash
 cd viewer
-wrangler pages deploy . --project-name svr-route-gallery --branch main
+wrangler pages deploy . --project-name streetview-route --branch main
 ```
 
 ## 4. 計画 UI

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict, dataclass, replace
@@ -58,6 +59,8 @@ DEFAULT_OUT = RUNTIME.out_root / "ui"
 DEFAULT_RUNS_ROOT = RUNTIME.out_root
 
 PROVIDER_LITERAL = Literal["google_static", "mapillary", "google_web"]
+
+logger = logging.getLogger("streetview_route.api")
 
 # provider の帰属表示（既存 provider 実装と同じ文字列。画像は表示しないが estimate に載せる）
 PROVIDER_ATTRIBUTION: dict[str, str] = {
@@ -138,7 +141,9 @@ class PlanRequest(BaseModel):
 
     origin: PlaceIn
     destination: PlaceIn
-    waypoints: list[PlaceIn] = Field(default_factory=list, max_length=5)
+    # 上限は config.route.max_waypoints が正。ここでは固定値を置かない
+    # （モデルとクライアントで受理範囲がずれるのを防ぐ）。
+    waypoints: list[PlaceIn] = Field(default_factory=list)
     mode: Literal["WALK", "DRIVE"] | None = None
     provider: PROVIDER_LITERAL | None = None
     target_images: int | None = Field(default=None, ge=1)
@@ -468,7 +473,12 @@ def _handle_plan_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=502, detail=str(exc))
     if isinstance(exc, StorageError):
         return HTTPException(status_code=500, detail=str(exc))
-    return HTTPException(status_code=500, detail=f"想定外のエラー: {type(exc).__name__}: {exc}")
+    # 想定外は利用者に型名・内部メッセージを返さない。原因はサーバーログに残す。
+    logger.error("plan failed unexpectedly", exc_info=exc)
+    return HTTPException(
+        status_code=500,
+        detail="内部エラー。サーバーログの traceback を確認する",
+    )
 
 
 # ---------------------------------------------------------------- viewer（M3）

@@ -37,7 +37,7 @@ export async function onRequestPost(context) {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
-        "User-Agent": "svr-route-gallery",
+        "User-Agent": "streetview-route",
       },
       body: JSON.stringify({
         ref: "main",
