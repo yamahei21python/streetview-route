@@ -93,6 +93,22 @@ def test_real_config_density() -> None:
     )
 
 
+def test_settings_load_config_matches_config_module(tmp_path: Path) -> None:
+    from streetview_route.settings import Settings
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "route:\n"
+        "  travel_mode_default: WALK\n"
+        "  traffic_model: NOPE\n"
+        "  max_waypoints: 5\n",
+        encoding="utf-8",
+    )
+    settings = Settings.load(root=tmp_path, config_path=path)
+    with pytest.raises(ConfigError):
+        settings.load_config()
+
+
 def test_real_config_image_params() -> None:
     params = image_params_from_config(load_config(REAL_CONFIG))
     assert isinstance(params, ImageParams)
@@ -435,3 +451,23 @@ def test_accessors_do_not_mutate_cfg(tmp_path: Path) -> None:
     budget_limits_from_config(loaded)
     route_from_config(loaded)
     assert loaded == before
+
+
+def test_budget_state_path_honors_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from streetview_route.infra.paths import budget_state_path
+
+    monkeypatch.setenv("SVR_BUDGET_STATE", str(tmp_path / "state.json"))
+    assert budget_state_path("ignored.json") == tmp_path / "state.json"
+
+    monkeypatch.delenv("SVR_BUDGET_STATE")
+    resolved = budget_state_path("budget_state.json")
+    assert resolved.name == "budget_state.json"
+    assert resolved.is_absolute()
+
+
+def test_cache_root_uses_out_dir(tmp_path: Path) -> None:
+    from streetview_route.infra.paths import cache_root
+
+    cfg = {"cache": {"backend_local": "out/.cache"}}
+    assert cache_root(cfg, tmp_path) == tmp_path / ".cache"
+    assert cache_root(cfg, None).name == ".cache"

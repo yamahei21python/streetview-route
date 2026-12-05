@@ -626,6 +626,9 @@ def create_app(
         return {
             "plan": _redact_payload(_plan_payload(outcome.result)),
             "estimate": _redact_payload(estimate),
+            # 実取得（Pages Functions / acquire.js）が同じ条件で URL を組めるように返す。
+            # ここを返さないと JS 側が size/fov/pitch を二重定義することになる。
+            "image_params": asdict(image_params_from_config(cfg)),
         }
 
     @app.post("/api/estimate")

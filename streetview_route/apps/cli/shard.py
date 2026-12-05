@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""GitHub Actions shard job: 担当点だけ probe → 画像GET（並列）→ R2 保存。"""
+"""GitHub Actions shard job: 担当点だけ probe → 画像GET（並列）→ R2 保存。
+
+heading 決定は `streetview_route.jobs.heading` に分離。失敗は fragment に残す。
+"""
 from __future__ import annotations
 
 import base64
@@ -10,16 +13,24 @@ from pathlib import Path
 
 import httpx
 
-try:
-    import numpy as np
-    from PIL import Image
-    import io
-except ImportError:  # pragma: no cover - free extra 未導入のローカル用
-    np = None
-    Image = None
-
 from streetview_route.domain.geo import GeoMathImpl
-from streetview_route.providers.pano_guard import create_tile_session, repair_samples
+from streetview_route.jobs.heading import (
+    UA,
+    GeminiError,
+    HeadingError,
+    HeadingChoice,
+    LinkHeadingError,
+    choose_heading,
+    choose_link_heading,
+    link_headings,
+    route_forward_heading,
+    yaw_url,
+)
+from streetview_route.providers.pano_guard import (
+    PanoGuardError,
+    create_tile_session,
+    repair_samples,
+)
 from streetview_route.domain.types import (
     DensityConfig,
     ImageParams,
@@ -30,16 +41,20 @@ from streetview_route.domain.types import (
 
 from streetview_route.settings import Settings, find_project_root
 
+# bench / 既存スクリプトが shard から import している名前を保つ。
+__all__ = [
+    "UA",
+    "choose_heading",
+    "choose_link_heading",
+    "link_headings",
+    "route_forward_heading",
+    "yaw_url",
+]
+
 ROOT = find_project_root()
 SETTINGS = Settings.load()
 OUT_DIR = SETTINGS.ci_dir()
-UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
-)
 WORKERS = 8
-# 道路らしさ: 下中央の低エッジ・低彩度 + 上中央の明るさ。
-SCORE_CROP = (0.25, 0.55, 0.75, 0.95)  # left, top, right, bottom
 
 
 def load_plan_cli():
@@ -67,296 +82,6 @@ def route_from_payload(payload: dict) -> RouteGeometry:
     )
 
 
-def link_headings(
-    client: httpx.Client,
-    session: str | None,
-    key: str,
-    pano: str,
-) -> list[tuple[int, str]]:
-    """Map Tiles API の links（道路接続）を heading 付きで返す。"""
-    if not session:
-        return []
-    try:
-        response = client.get(
-            "https://tile.googleapis.com/v1/streetview/metadata",
-            params={"session": session, "key": key, "panoId": pano},
-            timeout=30,
-        )
-        if response.status_code != 200:
-            return []
-        links = response.json().get("links") or []
-    except Exception:
-        return []
-    out: list[tuple[int, str]] = []
-    for link in links:
-        try:
-            yaw = int(round(float(link["heading"]))) % 360
-        except (KeyError, TypeError, ValueError):
-            continue
-        out.append((yaw, str(link.get("panoId") or "")))
-    return list(dict.fromkeys(out))
-
-
-def gemini_road_probability(client: httpx.Client, image_url: str) -> float | None:
-    key = os.environ.get("GEMINI_API_KEY")
-    if not key:
-        return None
-    try:
-        response = client.get(image_url, headers={"User-Agent": UA}, timeout=30)
-        if response.status_code != 200:
-            return None
-        data = base64.b64encode(response.content).decode("ascii")
-    except Exception:
-        return None
-    body = {
-        "model": "gemini-decision-1",
-        "input": [
-            {"type": "text", "text": "Street View candidate."},
-            {
-                "type": "image",
-                "data": data,
-                "mime_type": "image/jpeg",
-                "resolution": "low",
-            },
-        ],
-        "questions": {
-            "road": {
-                "type": "noul",
-                "instructions": (
-                    "Does this image face straight down a road, with the roadway "
-                    "centered ahead? False for walls, buildings, hedges, or side views."
-                ),
-            }
-        },
-    }
-    try:
-        response = httpx.post(
-            "https://generativelanguage.googleapis.com/v1beta/decisions",
-            headers={"x-goog-api-key": key, "content-type": "application/json"},
-            json=body,
-            timeout=60,
-        )
-        if response.status_code != 200:
-            return None
-        return float(response.json()["answers"]["road"]["noul"])
-    except Exception:
-        return None
-
-
-def choose_link_heading(
-    client: httpx.Client,
-    sample: SamplePoint,
-    links: list[tuple[int, str]],
-    forward: float,
-) -> tuple[int, float]:
-    """リンク候補の画像を Gemini noul で採点し、道路らしい向きを選ぶ。"""
-    scored: list[tuple[int, float]] = []
-    for yaw, _pano in links:
-        probability = gemini_road_probability(client, yaw_url(sample.image_url or "", yaw, size=256))
-        if probability is not None:
-            scored.append((yaw, probability))
-    if not scored:
-        return min(
-            links,
-            key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
-        )[0], 1.0
-    max_p = max(p for _yaw, p in scored)
-    eligible = [(yaw, p) for yaw, p in scored if p >= max_p - 1e-6]
-    # 最高確率が同点なら forward に近い方。
-    best_yaw, best_p = min(
-        eligible,
-        key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
-    )
-    return best_yaw, best_p
-
-
-def route_forward_heading(route: RouteGeometry, sample: SamplePoint, ahead: float = 30.0) -> float:
-    """サンプル地点から 30m 先への方位（交差点でも進行方向を向く）。"""
-    geo = GeoMathImpl()
-    points: list[tuple[float, float]] = []
-    cumulative: list[float] = []
-    for leg in route.legs:
-        pts = [tuple(p) for p in leg.points]
-        cum = geo.cumulative_distances(pts)
-        offset = cumulative[-1] if cumulative else 0.0
-        if points and points[-1] == pts[0]:
-            pts = pts[1:]
-            cum = cum[1:]
-        points.extend(pts)
-        cumulative.extend([offset + d for d in cum])
-    if len(points) < 2:
-        return sample.heading_deg
-    distance = min(max(sample.distance_m, 0.0), cumulative[-1])
-    target = min(distance + ahead, cumulative[-1])
-    try:
-        next_point, _ = geo.point_at_distance(points, cumulative, target)
-        if next_point == (sample.lat, sample.lng):
-            return sample.heading_deg
-        return geo.bearing_deg((sample.lat, sample.lng), next_point)
-    except ValueError:
-        return sample.heading_deg
-
-
-def yaw_url(url: str, yaw: int, size: int | None = None) -> str:
-    import re
-
-    yaw = int(round(yaw)) % 360
-    if size is not None:
-        url = re.sub(r"-w\d+-h\d+", f"-w{size}-h{size}", url, count=1)
-        url = re.sub(r"w=\d+", f"w={size}", url, count=1)
-        url = re.sub(r"h=\d+", f"h={size}", url, count=1)
-    if "-ya" in url:
-        return re.sub(r"-ya\d+", f"-ya{yaw}", url, count=1)
-    if "yaw=" in url:
-        return re.sub(r"yaw=\d+", f"yaw={yaw}", url, count=1)
-    return url
-
-
-
-def road_score(content: bytes) -> float | None:
-    """道路らしさ。低いほど道路（下中央が滑らか・低彩度、上中央が明るい）。"""
-    if np is None or Image is None:
-        return None
-    try:
-        image = Image.open(io.BytesIO(content)).convert("RGB").resize((256, 256))
-    except Exception:
-        return None
-    arr = np.asarray(image).astype(np.float32) / 255.0
-    h, w, _ = arr.shape
-    left, top, right, bottom = SCORE_CROP
-    crop = arr[int(h * top) : int(h * bottom), int(w * left) : int(w * right)]
-    gray = crop.mean(axis=2)
-    gx = np.abs(np.diff(gray, axis=1)).mean()
-    gy = np.abs(np.diff(gray, axis=0)).mean()
-    sat = (crop.max(axis=2) - crop.min(axis=2)).mean()
-    upper = arr[: int(h * 0.25), int(w * left) : int(w * right)].mean()
-    return float(-(gx + gy) * 100.0 - sat * 20.0 + upper * 5.0)
-
-
-def gemini_choice(
-    client: httpx.Client, sample: SamplePoint, candidates: list[int], forward: float
-) -> tuple[int, float] | None:
-    """Gemini Decisions API で「道路の先」を選ぶ。失敗時 None。"""
-    key = os.environ.get("GEMINI_API_KEY")
-    if not key or not sample.image_url:
-        return None
-    inputs = [
-        {
-            "type": "text",
-            "text": (
-                "Candidate Street View images. The route proceeds toward bearing "
-                f"{forward:.0f} degrees (compass). Choose the image facing forward "
-                "along the route toward that direction, following the road ahead. "
-                "Avoid walls, buildings, hedges, and side streets.\n"
-            ),
-        }
-    ]
-    loaded: list[int] = []
-    for yaw in candidates:
-        try:
-            response = client.get(
-                yaw_url(sample.image_url, yaw, size=256),
-                headers={"User-Agent": UA},
-                timeout=30,
-            )
-            if response.status_code != 200:
-                continue
-            data = base64.b64encode(response.content).decode("ascii")
-        except Exception:
-            continue
-        loaded.append(yaw)
-        inputs.append({"type": "text", "text": f"Candidate yaw_{yaw}:\n"})
-        inputs.append(
-            {
-                "type": "image",
-                "data": data,
-                "mime_type": "image/jpeg",
-                "resolution": "low",
-            }
-        )
-    if len(loaded) < 2:
-        return None
-    criteria = {f"yaw_{yaw}": "Faces straight down the roadway." for yaw in loaded}
-    body = {
-        "model": "gemini-decision-1",
-        "input": inputs,
-        "questions": {
-            "road": {
-                "type": "choice",
-                "instructions": (
-                    "Which candidate image is facing straight down the street "
-                    "with the roadway centered ahead?"
-                ),
-                "criteria": criteria,
-            }
-        },
-    }
-    try:
-        response = httpx.post(
-            "https://generativelanguage.googleapis.com/v1beta/decisions",
-            headers={"x-goog-api-key": key, "content-type": "application/json"},
-            json=body,
-            timeout=90,
-        )
-        if response.status_code != 200:
-            print(f"gemini http {response.status_code}: {response.text[:160]}", flush=True)
-            return None
-        answer = response.json()["answers"]["road"]
-        probabilities = answer.get("probabilities") or {}
-        scored = [(yaw, float(probabilities.get(f"yaw_{yaw}", 0.0))) for yaw in loaded]
-        if not scored:
-            return None
-        max_p = max(p for _yaw, p in scored)
-        if max_p <= 0.0:
-            return None
-        # 道路候補のうち、進行方向（forward）に最も近いものを選ぶ。
-        # 壁を避けるため、最大確率の 50% 以上だけを候補に残す。
-        eligible = [(yaw, p) for yaw, p in scored if p >= max_p * 0.5]
-        best_yaw, best_conf = min(
-            eligible,
-            key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
-        )
-        return best_yaw, best_conf
-    except Exception as exc:  # noqa: BLE001
-        print(f"gemini error: {type(exc).__name__}: {exc}", flush=True)
-        return None
-
-
-def choose_heading(
-    client: httpx.Client, sample: SamplePoint, forward: float | None = None
-) -> tuple[int, float]:
-    """道路向きを返す。Gemini 優先、失敗時は画像ヒューリスティック。"""
-    base = int(round(sample.heading_deg)) % 360
-    forward = int(round(forward if forward is not None else base)) % 360
-    if not sample.image_url:
-        return forward, 0.0
-    # 道路は 90° 以上ずれることがあるため、45° 刻みで全球を探索。
-    candidates = list(dict.fromkeys([forward] + list(range(0, 360, 45))))
-    gemini = gemini_choice(client, sample, candidates, forward)
-    if gemini is not None:
-        yaw, confidence = gemini
-        # 低確信なら進行方向（forward）に戻す。ヒューリスティックは壁を拾うことがある。
-        return (yaw, confidence) if confidence >= 0.20 else (forward, confidence)
-    if np is None or Image is None:
-        return base, 0.0
-    best_yaw, best_score = forward, float("inf")
-    for yaw in candidates:
-        try:
-            response = client.get(
-                yaw_url(sample.image_url, yaw, size=256),
-                headers={"User-Agent": UA},
-                timeout=30,
-            )
-            if response.status_code != 200:
-                continue
-            score = road_score(response.content[:400_000])
-        except Exception:
-            continue
-        if score is not None and score < best_score:
-            best_yaw, best_score = yaw, score
-    return best_yaw, best_score
-
-
 def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, item: dict) -> dict:
     payload = {
         "run": run_id,
@@ -374,6 +99,35 @@ def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, i
     return response.json()
 
 
+def _decide_heading(
+    client: httpx.Client,
+    item: SamplePoint,
+    route: RouteGeometry,
+    tile_session: str,
+    key: str,
+) -> tuple[HeadingChoice, float]:
+    """links → Gemini → ヒューリスティックの順。失敗理由は choice.error に残す。"""
+    errors: list[str] = []
+    try:
+        forward = route_forward_heading(route, item)
+    except HeadingError as exc:
+        forward = item.heading_deg
+        errors.append(f"forward: {exc}")
+    links: list[tuple[int, str]] = []
+    try:
+        links = link_headings(client, tile_session, key, item.pano_id or "")
+    except LinkHeadingError as exc:
+        errors.append(f"links: {exc}")
+    if links:
+        choice = choose_link_heading(client, item, links, forward)
+        source = "link"
+    else:
+        choice = choose_heading(client, item, forward)
+        source = choice.source
+    error = "; ".join(filter(None, [*errors, choice.error])) or None
+    return HeadingChoice(choice.yaw, choice.score, source, error), forward
+
+
 def main() -> int:
     samples_path = Path(os.environ.get("SAMPLES_JSON", str(OUT_DIR / "samples.json")))
     run_id = os.environ["RUN_ID"]
@@ -381,6 +135,7 @@ def main() -> int:
     store_token = os.environ["STORE_TOKEN"]
     shard = int(os.environ["SHARD_INDEX"])
     shards = int(os.environ["SHARD_COUNT"])
+    server_key = os.environ["SVR_SERVER_KEY"]
 
     data = json.loads(samples_path.read_text(encoding="utf-8"))
     route = route_from_payload(data["route"])
@@ -395,24 +150,27 @@ def main() -> int:
         out_dir=OUT_DIR,
         provider="google_web",
     )
+    guard_errors: list[str] = []
     try:
-        planner._route = route
+        planner.reset_for_route(route)
         planner.probe_samples(assigned, params, probe_cache=False)
         with httpx.Client() as fix_client:
-            tile_session = create_tile_session(
-                fix_client, os.environ["SVR_SERVER_KEY"]
-            )
-            fixed = repair_samples(
+            # Tile session が取れないのは異常。黙って屋内判定を無効化しない。
+            tile_session = create_tile_session(fix_client, server_key)
+            report = repair_samples(
                 assigned,
                 route,
                 GeoMathImpl(),
                 fix_client,
                 tile_session,
-                os.environ["SVR_SERVER_KEY"],
+                server_key,
                 reject_indoor=route.travel_mode == "DRIVE",
             )
-        if fixed:
-            print(f"shard={shard}/{shards} repaired={fixed}", flush=True)
+        guard_errors.extend(report.errors)
+        if report.fixed:
+            print(f"shard={shard}/{shards} repaired={report.fixed}", flush=True)
+        for error in report.errors:
+            print(f"shard={shard}/{shards} guard_error: {error}", flush=True)
         planner.mark_duplicates(assigned)
         planner.attach_image_urls(assigned)
     finally:
@@ -426,26 +184,16 @@ def main() -> int:
     def fetch(item: SamplePoint) -> dict:
         client = httpx.Client()
         try:
-            forward = route_forward_heading(route, item)
-            links = link_headings(
-                client,
-                tile_session,
-                os.environ["SVR_SERVER_KEY"],
-                item.pano_id or "",
-            )
-            if links:
-                chosen, score = choose_link_heading(client, item, links, forward)
-            else:
-                chosen, score = choose_heading(client, item, forward)
-            if chosen != int(round(item.heading_deg)) % 360:
+            choice, forward = _decide_heading(client, item, route, tile_session, server_key)
+            if choice.yaw != int(round(item.heading_deg)) % 360:
                 print(
-                    f"heading seq={item.index} {item.heading_deg:.1f} -> {chosen}"
-                    f" forward={forward:.0f} source={'link' if links else 'gemini'}"
-                    f" score={score:.1f}",
+                    f"heading seq={item.index} {item.heading_deg:.1f} -> {choice.yaw}"
+                    f" forward={forward:.0f} source={choice.source}"
+                    f" score={choice.score:.1f}",
                     flush=True,
                 )
-                item.heading_deg = float(chosen)
-                item.image_url = yaw_url(item.image_url, chosen)
+                item.heading_deg = float(choice.yaw)
+                item.image_url = yaw_url(item.image_url, choice.yaw)
         finally:
             client.close()
         row = {
@@ -455,6 +203,8 @@ def main() -> int:
             "lat": item.lat,
             "lng": item.lng,
             "heading_deg": item.heading_deg,
+            "heading_source": choice.source,
+            "heading_error": choice.error,
             "file": f"images/{item.index:04d}.jpg",
             "bytes": 0,
             "status": "failed",
@@ -464,17 +214,21 @@ def main() -> int:
             response = httpx.get(
                 item.image_url, headers={"User-Agent": UA}, timeout=60
             )
-            if response.status_code != 200:
-                row["error"] = f"HTTP {response.status_code}"
-                return row
-            ctype = response.headers.get("content-type", "")
-            if ctype and not ctype.lower().startswith("image/"):
-                row["error"] = f"content-type: {ctype}"
-                return row
-            body = response.content
-            if not body:
-                row["error"] = "空 body"
-                return row
+        except httpx.HTTPError as exc:
+            row["error"] = f"画像取得に失敗: {type(exc).__name__}: {exc}"
+            return row
+        if response.status_code != 200:
+            row["error"] = f"HTTP {response.status_code}"
+            return row
+        ctype = response.headers.get("content-type", "")
+        if ctype and not ctype.lower().startswith("image/"):
+            row["error"] = f"content-type: {ctype}"
+            return row
+        body = response.content
+        if not body:
+            row["error"] = "空 body"
+            return row
+        try:
             with httpx.Client() as store_client:
                 stored = store_image(
                     store_client,
@@ -483,16 +237,16 @@ def main() -> int:
                     run_id,
                     {"seq": item.index, "b64": base64.b64encode(body).decode("ascii")},
                 )
-            row.update(
-                bytes=len(body),
-                status="saved",
-                r2_key=stored["r2_key"],
-                r2_url=stored["r2_url"],
-            )
+        except (httpx.HTTPError, KeyError) as exc:
+            row["error"] = f"R2 保存に失敗: {type(exc).__name__}: {exc}"
             return row
-        except Exception as exc:  # noqa: BLE001
-            row["error"] = f"{type(exc).__name__}: {exc}"
-            return row
+        row.update(
+            bytes=len(body),
+            status="saved",
+            r2_key=stored["r2_key"],
+            r2_url=stored["r2_url"],
+        )
+        return row
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         items = list(pool.map(fetch, targets))
@@ -506,6 +260,7 @@ def main() -> int:
             for s in assigned
             if s.status == "hole"
         ],
+        "guard_errors": guard_errors,
     }
     out = OUT_DIR / f"fragment-{shard}.json"
     out.write_text(json.dumps(fragment, ensure_ascii=False), encoding="utf-8")
@@ -516,6 +271,12 @@ def main() -> int:
             print(
                 f"shard={shard} fail seq={row['seq']} pano={row['pano_id']}"
                 f" error={row['error']}",
+                flush=True,
+            )
+        if row.get("heading_error"):
+            print(
+                f"shard={shard} heading_warn seq={row['seq']}"
+                f" source={row['heading_source']} error={row['heading_error'][:200]}",
                 flush=True,
             )
     return 0

@@ -221,9 +221,13 @@ class RoutesClientImpl:
         return self._streetview_client().build_image_url(sample, params)
 
     def _streetview_client(self) -> StreetViewClientImpl:
+        """StreetView client は composition root が注入する。
+
+        ここで自前生成すると HTTP client・key・timeout が二重管理になる。
+        """
         if self._streetview is None:
-            self._streetview = StreetViewClientImpl(
-                key=self._key, key_env=self._key_env, timeout_s=self._timeout_s
+            raise RouteError(
+                "StreetView client が未注入。composition root（_wire）で配線する"
             )
         return self._streetview
 

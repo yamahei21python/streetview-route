@@ -2,6 +2,8 @@
  * 画像は表示しない。計画の見積と形状だけ。
  * 地図クリックで開始・経由地・終点を指定できる。
  */
+import { publishWithRetry } from "./lib/publish.js";
+
 "use strict";
 
 // 画像取得は Pages Functions（R2 binding + server key）がある環境だけ。
@@ -15,6 +17,7 @@ const state = {
   pickButton: null,
   lastPlan: null,
   lastEstimate: null,
+  imageParams: null,
   run: null,
   acquired: [],
   ghStartedAt: null,
@@ -358,6 +361,27 @@ function renderAcquired() {
   el.downloadZip.hidden = state.acquired.length === 0;
 }
 
+async function publishManifest(plan, items) {
+  // manifest が書けないと、画像は R2 にあっても一覧に出ない。黙って成功にしない。
+  const body = JSON.stringify({
+    run: state.run,
+    manifest: {
+      version: 1,
+      generated_at: new Date().toISOString(),
+      provider: "google_static",
+      license: "Google-Maps-Platform-Terms",
+      attribution: "Google Maps",
+      route: plan.route,
+      items: items,
+    },
+  });
+  return publishWithRetry({
+    fetchImpl: fetch,
+    url: "/api/publish",
+    body: body,
+  });
+}
+
 async function acquireImages() {
   const plan = state.lastPlan;
   if (!plan) return;
@@ -382,6 +406,7 @@ async function acquireImages() {
   const chunkSize = 20;
   let done = 0;
   let failed = 0;
+  let publishFailed = false;
   for (let i = 0; i < ok.length; i += chunkSize) {
     const chunk = ok.slice(i, i + chunkSize);
     el.acquireStatus.textContent =
@@ -392,6 +417,7 @@ async function acquireImages() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           run: state.run,
+          image_params: state.imageParams,
           items: chunk.map(function (s) {
             return {
               seq: s.seq,
@@ -440,25 +466,10 @@ async function acquireImages() {
         r2_url: row.r2_url,
       };
     });
-    try {
-      await fetch("/api/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          run: state.run,
-          manifest: {
-            version: 1,
-            generated_at: new Date().toISOString(),
-            provider: "google_static",
-            license: "Google-Maps-Platform-Terms",
-            attribution: "Google Maps",
-            route: plan.route,
-            items: items,
-          },
-        }),
-      });
-    } catch (_err) {
-      // manifest が書けなくても画像は R2 にある。状態表示だけ続ける。
+    const publishError = await publishManifest(plan, items);
+    if (publishError) {
+      publishFailed = true;
+      console.error("manifest publish failed:", publishError);
     }
   }
 
@@ -468,6 +479,9 @@ async function acquireImages() {
     state.acquired.length +
     " 枚 / 失敗 " +
     failed +
+    (publishFailed
+      ? " / manifest 保存失敗（一覧に反映されない。再取得で復旧）"
+      : "") +
     "（" +
     state.run +
     "）";
@@ -690,6 +704,7 @@ async function submitPlan() {
       const detail = (data && data.detail) || "HTTP " + response.status;
       throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
+    state.imageParams = data.image_params || null;
     renderPlanResult(data.plan, data.estimate);
     drawPlan(data.plan);
   } catch (err) {

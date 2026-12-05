@@ -255,6 +255,33 @@ def test_compute_route_walk_has_no_traffic_model() -> None:
     assert result.traffic_model == "TRAFFIC_FREE"
 
 
+def test_compute_route_uses_injected_max_intermediates() -> None:
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, json=_routes_payload())
+
+    with _client(httpx.MockTransport(handler)) as client:
+        routes = RoutesClientImpl(
+            _geo(), client=client, key="test-key", max_intermediates=1
+        )
+        with pytest.raises(ValueError) as excinfo:
+            routes.compute_route(
+                Place(label="a", lat=35.0, lng=139.0),
+                Place(label="b", lat=35.01, lng=139.01),
+                [
+                    Place(label="c1", lat=35.001, lng=139.001),
+                    Place(label="c2", lat=35.002, lng=139.002),
+                ],
+                "WALK",
+                "TRAFFIC_FREE",
+            )
+    assert "最大 1 件" in str(excinfo.value)
+    assert called is False
+
+
 def test_compute_route_rejects_six_intermediates_without_request() -> None:
     called = False
 

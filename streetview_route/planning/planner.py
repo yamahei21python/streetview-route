@@ -237,51 +237,16 @@ class Planner:
         memo: dict[tuple[float, float, int, str], ProbeResult] = {}
         self._probe_new(samples, image_params, memo, probe_cache)
 
-        # 5. 穴適応。穴のある leg だけ間隔を詰めて新しい点を probe する。
-        # ただし F の目的関数が悪化するなら採用しない（コスト・重複・穴の総合）。
-        rounds_used = 0
-        interval = density.interval_m
-        covered = 0
-        best_score = self._score(samples)
-        while True:
-            holes = [s for s in samples if s.status == "hole"]
-            if not holes:
-                break
-            if rounds_used >= density.hole_retry_rounds:
-                break
-            # 指定を優先するため、再試行も min_interval_m で止めない。
-            next_interval = max(0.5, interval / 2.0)
-            if next_interval >= interval - _EPS_M:
-                # これ以上詰められない。無限ループにしない
-                break
-            before = copy.deepcopy(samples)
-            covered_before = covered
-            interval = next_interval
-            for leg_index in self._legs_with_holes(holes, leg_ranges):
-                leg = route.legs[leg_index]
-                start, end = leg_ranges[leg_index]
-                new_points = self._resample_leg(
-                    leg=leg,
-                    leg_start=start,
-                    leg_end=end,
-                    interval=interval,
-                    density=density,
-                    image_params=image_params,
-                    memo=memo,
-                    probe_cache=probe_cache,
-                    existing=samples,
-                )
-                samples.extend(new_points)
-            self._normalize(samples)
-            covered += self._drop_covered_holes(samples, image_params.radius_m)
-            new_score = self._score(samples)
-            if new_score > best_score + 1e-12:
-                # 詰めても総合で良くならない。元に戻して止める。
-                samples = before
-                covered = covered_before
-                break
-            best_score = new_score
-            rounds_used += 1
+        # 5. 穴適応。穴のある leg だけ間隔を詰めて probe し直す。
+        samples, interval, covered, rounds_used = self._recover_holes(
+            samples,
+            route=route,
+            leg_ranges=leg_ranges,
+            density=density,
+            image_params=image_params,
+            memo=memo,
+            probe_cache=probe_cache,
+        )
 
         # 5.5 それでも残った「パノラマが無い」穴は、ルート沿いの近傍点で代替する。
         # 撮像点そのものは動かさない（画像が数10m先になる）。座標が離れすぎるものは穴のまま。
@@ -334,6 +299,15 @@ class Planner:
             dropped=len(samples) - estimated,
             warnings=warnings,
         )
+
+    def reset_for_route(self, route: RouteGeometry) -> None:
+        """shard 用: ルートを差し替え、前回の probe 結果を持ち越さない。
+
+        内部状態 `_route` / `_hits` を外から直接書き換えると、同一 instance の
+        使い回しで前の run の pano が混ざる。ここだけを入口にする。
+        """
+        self._route = route
+        self._hits = {}
 
     def prepare(
         self,
@@ -629,6 +603,65 @@ class Planner:
         return fresh
 
     # ---------------------------------------------------------------- 穴の補完
+
+    def _recover_holes(
+        self,
+        samples: list[SamplePoint],
+        *,
+        route: RouteGeometry,
+        leg_ranges: Sequence[tuple[float, float]],
+        density: DensityConfig,
+        image_params: ImageParams,
+        memo: dict[tuple[float, float, int, str], ProbeResult],
+        probe_cache: bool,
+    ) -> tuple[list[SamplePoint], float, int, int]:
+        """穴のある leg だけ間隔を詰める。目的関数が悪化したら採用しない。
+
+        返り値は (samples, 最終 interval, 近傍点で補完した穴数, 再試行回数)。
+        """
+        rounds_used = 0
+        interval = density.interval_m
+        covered = 0
+        best_score = self._score(samples)
+        while True:
+            holes = [s for s in samples if s.status == "hole"]
+            if not holes:
+                break
+            if rounds_used >= density.hole_retry_rounds:
+                break
+            # 指定を優先するため、再試行も min_interval_m で止めない。
+            next_interval = max(0.5, interval / 2.0)
+            if next_interval >= interval - _EPS_M:
+                break
+            before = copy.deepcopy(samples)
+            covered_before = covered
+            interval = next_interval
+            for leg_index in self._legs_with_holes(holes, leg_ranges):
+                leg = route.legs[leg_index]
+                start, end = leg_ranges[leg_index]
+                new_points = self._resample_leg(
+                    leg=leg,
+                    leg_start=start,
+                    leg_end=end,
+                    interval=interval,
+                    density=density,
+                    image_params=image_params,
+                    memo=memo,
+                    probe_cache=probe_cache,
+                    existing=samples,
+                )
+                samples.extend(new_points)
+            self._normalize(samples)
+            covered += self._drop_covered_holes(samples, image_params.radius_m)
+            new_score = self._score(samples)
+            if new_score > best_score + 1e-12:
+                # 詰めても総合で良くならない。元に戻して止める。
+                samples = before
+                covered = covered_before
+                break
+            best_score = new_score
+            rounds_used += 1
+        return samples, interval, covered, rounds_used
 
     def _fallback_holes(
         self,

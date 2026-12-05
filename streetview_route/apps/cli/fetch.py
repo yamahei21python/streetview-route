@@ -45,9 +45,14 @@ from streetview_route.providers.google_web import (
 from streetview_route.infra.store import BLOB_TOKEN_ENV, upload_blob
 from streetview_route.domain.geo import GeoMathImpl
 from streetview_route.domain.types import LegGeometry, RouteGeometry
-from streetview_route.providers.pano_guard import create_tile_session, repair_samples
+from streetview_route.providers.pano_guard import (
+    PanoGuardError,
+    create_tile_session,
+    repair_samples,
+)
 from streetview_route.providers.streetview import StreetViewClientImpl
 
+from streetview_route.infra.paths import budget_state_path
 from streetview_route.settings import Settings, find_project_root
 
 REPO_ROOT = find_project_root()
@@ -95,13 +100,8 @@ class _ManifestSource:
 
 
 def _state_path(raw: str) -> Path:
-    """予算の台帳は 1 つ。相対パスはリポジトリルート基準（plan.py と同じ）。
-
-    run ディレクトリ基準にすると timestamp ごとに台帳が増え、日/月の上限が
-    毎回 0 から始まる（黙って課金が通る）。
-    """
-    path = Path(raw)
-    return path if path.is_absolute() else REPO_ROOT / path
+    """予算の台帳は 1 つ。plan.py と同じ解決を使う。"""
+    return budget_state_path(raw)
 
 
 def _select_provider(cfg: dict, override: str | None) -> str:
@@ -410,10 +410,13 @@ def _repair_if_needed(
     key = read_env("SVR_SERVER_KEY")
     if not key:
         return
-    session = create_tile_session(client, key)
-    if not session:
+    try:
+        session = create_tile_session(client, key)
+    except PanoGuardError as exc:
+        # 屋内判定だけが使えない。取得は続け、無効化したことを明示する。
+        print(f"fetch.py: pano guard を無効化（{exc.describe()}）", file=sys.stderr)
         return
-    fixed = repair_samples(
+    report = repair_samples(
         plan.samples,
         plan.route,
         GeoMathImpl(),
@@ -422,14 +425,16 @@ def _repair_if_needed(
         key,
         reject_indoor=True,
     )
-    if not fixed:
+    for error in report.errors:
+        print(f"fetch.py: pano guard 失敗 {error}", file=sys.stderr)
+    if not report.fixed:
         return
     params = image_params_from_config(cfg)
     streetview = StreetViewClientImpl(client=client, key=key)
     for sample in plan.samples:
         if sample.status == "ok":
             sample.image_url = streetview.build_image_url(sample, params)
-    print(f"fetch.py: 駅構内 pano / 穴 {fixed} 件を補修した", file=sys.stderr)
+    print(f"fetch.py: 駅構内 pano / 穴 {report.fixed} 件を補修した", file=sys.stderr)
 
 
 def _run(

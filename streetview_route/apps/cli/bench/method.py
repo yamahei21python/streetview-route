@@ -201,7 +201,8 @@ def main() -> int:
                 forward = route_forward_heading(route, sample)
                 seq = seq_heading(client, key, points, cumulative, sample, forward)
                 # Gemini は forward を使って選択
-                chosen, conf = choose_heading(client, sample, forward)
+                choice = choose_heading(client, sample, forward)
+                chosen, conf = choice.yaw, choice.score
                 link = link_heading(browser, sample.lat, sample.lng, forward)
                 headings = {
                     "R": sample.heading_deg,

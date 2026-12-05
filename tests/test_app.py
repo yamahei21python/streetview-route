@@ -224,8 +224,11 @@ def test_plan_returns_plan_and_estimate(
     response = test_client.post("/api/plan", json=_plan_body())
     assert response.status_code == 200
     payload = response.json()
-    assert set(payload) == {"plan", "estimate"}
+    # image_params は実取得（acquire.js）が同じ条件で URL を組むために返す
+    assert set(payload) == {"plan", "estimate", "image_params"}
 
+    assert payload["image_params"]["size"] == "640x640"
+    assert payload["image_params"]["fov"] == 90
     plan = payload["plan"]
     assert plan["route"]["legs"][0]["points"][0] == [35.7, 139.7]
     assert plan["estimated_images"] == 3
@@ -285,6 +288,25 @@ def test_plan_rejects_invalid_mode_and_coords(
     response = test_client.post("/api/plan", json=body)
     assert response.status_code == 422
     assert "緯度" in response.json()["detail"]
+
+
+def test_plan_unexpected_error_is_500_without_internals(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SVR_SERVER_KEY", "server-key")
+    test_client, runner = client
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("secret-internal-detail")
+
+    application = test_client.app
+    application.state.plan_runner = boom
+
+    response = test_client.post("/api/plan", json=_plan_body())
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert "secret-internal-detail" not in detail
+    assert "RuntimeError" not in detail
 
 
 def test_plan_rejects_too_many_waypoints(

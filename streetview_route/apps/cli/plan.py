@@ -60,6 +60,7 @@ from streetview_route.domain.types import (
     SamplePoint,
 )
 
+from streetview_route.infra.paths import budget_state_path, cache_root
 from streetview_route.settings import Settings, find_project_root
 
 if TYPE_CHECKING:
@@ -196,16 +197,7 @@ def build_density(
 
 
 def _cache_root(cfg: dict, out_dir: str | Path | None) -> Path:
-    section = cfg.get("cache")
-    if not isinstance(section, dict) or "backend_local" not in section:
-        raise ConfigError("config.yaml に cache.backend_local が無い")
-    raw = section["backend_local"]
-    if not isinstance(raw, str) or not raw.strip():
-        raise ConfigError(f"config.yaml の cache.backend_local が文字列でない: {raw!r}")
-    if out_dir is None:
-        path = Path(raw)
-        return path if path.is_absolute() else SETTINGS.root / path
-    return Path(out_dir) / ".cache"
+    return cache_root(cfg, out_dir)
 
 
 def _cache_backend(cfg: dict) -> str:
@@ -233,11 +225,7 @@ def _state_path(raw: str) -> Path:
     run ディレクトリ（timestamp 付き）基準にすると実行ごとに台帳が増え、
     日/月の上限が毎回 0 から始まる（黙って課金が通る）。
     """
-    override = read_env("SVR_BUDGET_STATE")
-    if override is not None:
-        return Path(override)
-    path = Path(raw)
-    return path if path.is_absolute() else SETTINGS.root / path
+    return budget_state_path(raw)
 
 
 def _wire(

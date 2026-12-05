@@ -1,0 +1,115 @@
+"""heading 決定の失敗分類。リンク/Gemini の失敗を黙って捨てない。"""
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from streetview_route.domain.types import SamplePoint
+from streetview_route.jobs import heading as h
+
+
+def _client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _sample() -> SamplePoint:
+    return SamplePoint(
+        index=0,
+        distance_m=0.0,
+        lat=35.0,
+        lng=139.0,
+        heading_deg=90.0,
+        kind="interval",
+        image_url="https://example.test/thumb?yaw=0",
+        pano_id="pano",
+        status="ok",
+    )
+
+
+def test_link_headings_raises_on_http_error() -> None:
+    with _client(lambda request: httpx.Response(502, text="bad")) as client:
+        with pytest.raises(h.LinkHeadingError):
+            h.link_headings(client, "session", "key", "pano")
+
+
+def test_link_headings_raises_without_session() -> None:
+    with _client(lambda request: httpx.Response(200, json={})) as client:
+        with pytest.raises(h.LinkHeadingError):
+            h.link_headings(client, None, "key", "pano")
+
+
+def test_link_headings_returns_links() -> None:
+    payload = {
+        "links": [
+            {"panoId": "a", "heading": 73.6},
+            {"panoId": "b", "heading": 220.2},
+        ]
+    }
+    with _client(lambda request: httpx.Response(200, json=payload)) as client:
+        links = h.link_headings(client, "session", "key", "pano")
+    assert links == [(74, "a"), (220, "b")]
+
+
+def test_gemini_road_probability_raises_on_http_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "decisions" in str(request.url):
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, content=b"jpeg")
+
+    with _client(handler) as client:
+        with pytest.raises(h.GeminiError):
+            h.gemini_road_probability(client, "https://example.test/a.jpg")
+
+
+def test_choose_link_heading_falls_back_to_forward_on_gemini_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "decisions" in str(request.url):
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, content=b"jpeg")
+
+    with _client(handler) as client:
+        choice = h.choose_link_heading(
+            client, _sample(), [(10, "a"), (200, "b")], forward=190
+        )
+    assert choice.source == "link"
+    assert choice.yaw == 200
+    assert choice.error and "Gemini" in choice.error
+
+
+def test_choose_heading_records_error_when_everything_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom")
+
+    with _client(handler) as client:
+        choice = h.choose_heading(client, _sample(), forward=90)
+    assert choice.source == "forward"
+    assert choice.yaw == 90
+    assert choice.error
+
+
+def test_route_forward_heading_returns_bearing() -> None:
+    # 東向きの直線。30m 先は東（90度）。
+    from streetview_route.domain.types import LegGeometry, RouteGeometry
+
+    leg = LegGeometry(
+        points=((0.0, 0.0), (0.0, 0.01)), distance_m=1113.0, maneuver_points=((0.0, 0.0),)
+    )
+    route = RouteGeometry(
+        legs=(leg,), travel_mode="WALK", total_distance_m=1113.0, traffic_model="TRAFFIC_FREE"
+    )
+    sample = SamplePoint(
+        index=0, distance_m=100.0, lat=0.0, lng=0.001, heading_deg=90.0, kind="interval"
+    )
+    assert h.route_forward_heading(route, sample) == pytest.approx(90.0, abs=1.0)
