@@ -310,6 +310,15 @@ button.ghost {
   gap: 10px;
 }
 
+.acquire-static {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.75;
+}
+
 .acquire-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
