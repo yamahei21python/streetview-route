@@ -3,31 +3,6 @@
  * 地図クリックで開始・経由地・終点を指定できる。
  */
 import { publishWithRetry } from "./lib/publish.js";
-
-"use strict";
-
-// 画像取得は Pages Functions（R2 binding + server key）がある環境だけ。
-const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
-
-const state = {
-  map: null,
-  planLayer: null,
-  pickLayer: null,
-  pickTarget: null,
-  pickButton: null,
-  lastPlan: null,
-  lastEstimate: null,
-  imageParams: null,
-  run: null,
-  audit: null,
-  auditStarted: false,
-  acquireComplete: false,
-  busy: false,
-  acquired: [],
-  ghStartedAt: null,
-  ghEstimateSec: null,
-};
-
 import { estimateGitHubSeconds, formatDuration, num } from "./lib/format.js";
 import {
   WIDTH_CAUTION_M,
@@ -45,33 +20,18 @@ import {
   postPlan,
   postRun,
 } from "./lib/api.js";
+import { el } from "./app/dom.js";
+import { state } from "./app/state.js";
 
-const el = {
-  origin: document.getElementById("origin"),
-  destination: document.getElementById("destination"),
-  mode: document.getElementById("mode"),
-  targetImages: document.getElementById("target-images"),
-  intervalM: document.getElementById("interval-m"),
-  waypointRows: document.getElementById("waypoint-rows"),
-  addWaypoint: document.getElementById("add-waypoint"),
-  planButton: document.getElementById("plan"),
-  planError: document.getElementById("plan-error"),
-  planResult: document.getElementById("plan-result"),
-  pickOrigin: document.getElementById("pick-origin"),
-  pickWaypoint: document.getElementById("pick-waypoint"),
-  pickDestination: document.getElementById("pick-destination"),
-  pickHint: document.getElementById("pick-hint"),
-  densityMode: Array.from(document.querySelectorAll('input[name="density-mode"]')),
-  acquireBox: document.getElementById("acquire-box"),
-  acquire: document.getElementById("acquire"),
-  acquireGh: document.getElementById("acquire-gh"),
-  auditAuto: document.getElementById("audit-auto"),
-  acquireStatus: document.getElementById("acquire-status"),
-  acquireCancel: document.getElementById("acquire-cancel"),
-  acquireResults: document.getElementById("acquire-results"),
-  acquireWidthSummary: document.getElementById("acquire-width-summary"),
-  downloadZip: document.getElementById("download-zip"),
-};
+"use strict";
+
+// 画像取得は Pages Functions（R2 binding + server key）がある環境だけ。
+const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
+
+
+
+
+
 
 function parsePlace(value) {
   const raw = String(value || "").trim();
