@@ -9,12 +9,18 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 from pathlib import Path
 
 import httpx
+import numpy as np
+from PIL import Image
+
+from streetview_route.jobs.pano_view import render
+from streetview_route.providers.pano_tiles import fetch_equirect
 
 from streetview_route.apps.cli import road_cv as road_cv_cli
 
@@ -33,7 +39,29 @@ def thumbnail_url(pano_id: str, heading_deg: float) -> str:
     )
 
 
-def download_images(client: httpx.Client, items: list[dict], images_dir: Path) -> list[dict]:
+def render_forward(
+    client: httpx.Client,
+    pano_id: str,
+    heading_deg: float,
+    cache_dir: Path,
+) -> bytes | None:
+    """サムネイルが 400 の pano を、タイル stitch から前方視点で描き直す。"""
+    try:
+        equirect = fetch_equirect(client, pano_id, zoom=3, cache_dir=cache_dir)
+    except Exception as exc:  # noqa: BLE001 - フォールバック失敗はスキップ
+        print(f"render fallback failed {pano_id}: {exc}", file=sys.stderr)
+        return None
+    image = render(
+        equirect, yaw_deg=float(heading_deg), pitch_deg=0.0, fov_deg=90.0, size=640
+    )
+    buffer = io.BytesIO()
+    Image.fromarray(np.asarray(image)).save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
+
+
+def download_images(
+    client: httpx.Client, items: list[dict], images_dir: Path, cache_dir: Path
+) -> list[dict]:
     images_dir.mkdir(parents=True, exist_ok=True)
     kept: list[dict] = []
     for item in items:
@@ -42,11 +70,20 @@ def download_images(client: httpx.Client, items: list[dict], images_dir: Path) -
             headers={"User-Agent": USER_AGENT},
             timeout=30.0,
         )
-        if response.status_code != 200 or len(response.content) < 4096:
-            print(f"skip seq={item.get('seq')} HTTP {response.status_code}", file=sys.stderr)
+        content = response.content
+        if response.status_code != 200 or len(content) < 4096:
+            print(
+                f"thumbnail seq={item.get('seq')} HTTP {response.status_code}; タイルから再描画",
+                file=sys.stderr,
+            )
+            content = render_forward(
+                client, str(item["pano_id"]), float(item.get("heading_deg") or 0), cache_dir
+            ) or b""
+        if len(content) < 4096:
+            print(f"skip seq={item.get('seq')}", file=sys.stderr)
             continue
         name = f"{int(item['seq']):04d}.jpg"
-        (images_dir / name).write_bytes(response.content)
+        (images_dir / name).write_bytes(content)
         kept.append({**item, "file": f"images/{name}"})
     return kept
 
@@ -62,7 +99,7 @@ def main() -> int:
     out_dir = work / "cv"
 
     with httpx.Client() as client:
-        kept = download_images(client, items, images_dir)
+        kept = download_images(client, items, images_dir, work / "panos")
     if not kept:
         print("画像を取得できず", file=sys.stderr)
         return 1
