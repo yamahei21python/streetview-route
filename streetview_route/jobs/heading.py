@@ -65,6 +65,12 @@ class HeadingChoice:
         self.error = error
 
 
+# 前方とみなす角度。これより外れたリンクは「道なりでない」として後回し。
+FORWARD_WINDOW_DEG = 75.0
+# これ以上なら道路を向いているとみなす（Gemini の確率）。
+ROAD_MIN_PROBABILITY = 0.5
+
+
 # ---------------------------------------------------------------- links
 
 
@@ -356,12 +362,15 @@ def choose_link_heading(
             key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
         )[0]
         return HeadingChoice(best, 1.0, "link", "; ".join(errors) or "Gemini 無効")
-    max_p = max(p for _yaw, p in scored)
-    eligible = [(yaw, p) for yaw, p in scored if p >= max_p - 1e-6]
-    best_yaw, best_p = min(
-        eligible,
-        key=lambda item: abs((item[0] - forward + 180) % 360 - 180),
-    )
+    # 前方半球のリンクだけを候補にする。直進路では前後どちらも「道路」に見えるため、
+    # 確率の僅差で後ろ向きが勝つのを防ぐ（進行方向を優先する）。
+    def gap(yaw: int) -> float:
+        return abs((yaw - forward + 180) % 360 - 180)
+
+    forward_side = [item for item in scored if gap(item[0]) <= FORWARD_WINDOW_DEG]
+    road_like = [item for item in forward_side if item[1] >= ROAD_MIN_PROBABILITY]
+    pool = road_like or forward_side or scored
+    best_yaw, best_p = min(pool, key=lambda item: gap(item[0]))
     return HeadingChoice(best_yaw, best_p, "link", "; ".join(errors) or None)
 
 

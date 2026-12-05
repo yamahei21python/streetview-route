@@ -113,3 +113,36 @@ def test_route_forward_heading_returns_bearing() -> None:
         index=0, distance_m=100.0, lat=0.0, lng=0.001, heading_deg=90.0, kind="interval"
     )
     assert h.route_forward_heading(route, sample) == pytest.approx(90.0, abs=1.0)
+
+
+def test_choose_link_heading_ignores_slightly_better_backward(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """直進路では前後どちらも道路に見える。確率の僅差で逆向きを選ばない。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def fake(client, url):  # noqa: ANN001 - test double
+        return 0.95 if "yaw=229" in url else 0.90
+
+    monkeypatch.setattr(h, "gemini_road_probability", fake)
+    with _client(lambda request: httpx.Response(200, content=b"jpeg")) as client:
+        choice = h.choose_link_heading(
+            client, _sample(), [(49, "fwd"), (229, "back")], forward=49
+        )
+    assert choice.yaw == 49
+
+
+def test_choose_link_heading_ignores_side_street(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    def fake(client, url):  # noqa: ANN001 - test double
+        return 0.99 if "yaw=139" in url else 0.60
+
+    monkeypatch.setattr(h, "gemini_road_probability", fake)
+    with _client(lambda request: httpx.Response(200, content=b"jpeg")) as client:
+        choice = h.choose_link_heading(
+            client, _sample(), [(49, "fwd"), (139, "side")], forward=49
+        )
+    assert choice.yaw == 49
