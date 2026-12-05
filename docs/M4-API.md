@@ -39,6 +39,10 @@
 
 ```bash
 vercel deploy --prod
+
+注意: `streetview-route.vercel.app` は手動 alias。デプロイ後に alias が古いままだと
+Pages だけ旧コードを見る（`vercel alias ls` で確認し、必要なら
+`vercel alias set <deployment-url> streetview-route.vercel.app`）。
 ```
 
 ## 3. Pages
