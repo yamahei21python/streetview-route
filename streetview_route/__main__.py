@@ -18,6 +18,7 @@ commands:
   bench-method    heading 方式の比較（開発用）
   bench-heading   Gemini heading の単体検証（開発用）
   bench-compare   heading の版間差（読み取り専用）
+  road-cv         取得済み画像から道路幅・頭上障害物を推定
   verify-apis     GCP API の診断
 """
 
@@ -34,6 +35,7 @@ def _load(command: str):
         "bench-method": "streetview_route.apps.cli.bench.method",
         "bench-heading": "streetview_route.apps.cli.bench.heading",
         "bench-compare": "streetview_route.apps.cli.bench.compare",
+        "road-cv": "streetview_route.apps.cli.road_cv",
         "verify-apis": "streetview_route.apps.cli.bench.verify_apis",
     }
     if command not in modules:
