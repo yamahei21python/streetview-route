@@ -202,3 +202,11 @@ export function renderAcquired() {
     ? "全画像をZIPでまとめて保存"
     : "全画像がそろうと使える";
 }
+
+export function updatePlanAvailability() {
+  const ready =
+    el.origin.value.trim().length > 0 && el.destination.value.trim().length > 0;
+  if (!el.planButton.textContent.includes("計画中")) {
+    el.planButton.disabled = !ready || state.busy;
+  }
+}
