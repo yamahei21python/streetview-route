@@ -42,7 +42,7 @@ class Camera:
     width: int = 640
     height: int = 640
     fov_deg: float = 90.0
-    camera_height_m: float = 2.4
+    camera_height_m: float = 2.5
 
     @property
     def f(self) -> float:

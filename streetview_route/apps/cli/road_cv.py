@@ -13,6 +13,7 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 
+from streetview_route.jobs import road_vlm
 from streetview_route.jobs.road_audit import merge_all, summarize
 from streetview_route.jobs.road_cv import (
     Camera,
@@ -133,12 +134,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, help="manifest.json")
     parser.add_argument("--images", required=True, help="画像ディレクトリ")
     parser.add_argument("--out", required=True, help="出力ディレクトリ")
-    parser.add_argument("--camera-height", type=float, default=2.4)
+    parser.add_argument("--camera-height", type=float, default=2.5)
     parser.add_argument("--fov", type=float, default=90.0)
     parser.add_argument("--limit", type=int, default=0, help="先頭 N 枚だけ")
     parser.add_argument("--no-overlay", action="store_true")
     parser.add_argument("--no-lines", action="store_true", help="白線方式を使わない")
     parser.add_argument("--no-osm", action="store_true", help="Overpass を使わない")
+    parser.add_argument("--no-vlm", action="store_true", help="Gemini 判定を使わない")
     args = parser.parse_args(argv)
 
     manifest_path = Path(args.manifest)
@@ -150,9 +152,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         items = items[: args.limit]
 
+    use_vlm = road_vlm.available() and not args.no_vlm
+    vlm_client = httpx.Client() if use_vlm else None
     cam: Camera | None = None
     records: list[dict] = []
-    print(f"{'seq':>4} {'width':>7} {'±':>5} {'conf':>5} {'class':>14} {'clr':>6} {'wire':>4}")
+    print(
+        f"{'seq':>4} {'geom':>6} {'±':>5} {'vlm':>14} {'fused':>6} {'±':>5} "
+        f"{'conf':>5} {'clr':>6} {'wire':>4}"
+    )
     for item in items:
         path = _image_path(images_dir, item)
         if not path.is_file():
@@ -167,6 +174,13 @@ def main(argv: list[str] | None = None) -> int:
                 camera_height_m=args.camera_height,
             )
         result = analyze(cam, rgb, use_lines=not args.no_lines)
+        geometry_width = result["width"].get("width_m")
+        if vlm_client is not None:
+            try:
+                vlm = road_vlm.ask_road(vlm_client, path.read_bytes())
+                result["width"] = road_vlm.fuse(result["width"], vlm)
+            except road_vlm.VlmError as exc:
+                result["vlm_error"] = str(exc)
         bev = result["bev"]
         seq = int(item.get("seq", len(records)))
         record = {
@@ -183,13 +197,18 @@ def main(argv: list[str] | None = None) -> int:
             Image.fromarray(bev.rgb).save(out_dir / f"{seq:04d}.bev.png")
         width = result["width"]
         overhead = result["overhead"]
+        vlm_class = (width.get("vlm") or {}).get("width_class", "-")
         print(
-            f"{seq:>4} {str(width['width_m']):>7} {str(width.get('uncertainty_m')):>5} "
+            f"{seq:>4} {str(geometry_width):>6} {str(width.get('geometry_uncertainty_m', width.get('uncertainty_m'))):>5} "
+            f"{road_vlm.CLASS_LABEL.get(vlm_class, vlm_class):>14} "
+            f"{str(width['width_m']):>6} {str(width.get('uncertainty_m')):>5} "
             f"{width['confidence']:>5.2f} "
-            f"{CLASS_LABEL.get(width.get('width_class', 'unknown'), '?'):>14} "
             f"{str(overhead['min_clearance_m']):>6} "
             f"{'yes' if overhead.get('wires', {}).get('present') else '-':>4}"
         )
+
+    if vlm_client is not None:
+        vlm_client.close()
 
     merged = None
     summary = None
