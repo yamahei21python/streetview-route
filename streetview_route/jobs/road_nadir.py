@@ -16,7 +16,14 @@ from streetview_route.providers.pano_tiles import fov_px
 ROAD_MODEL_HALF_PX = 20
 COLOR_DISTANCE_MAX = 28.0
 # nadir は 1px ≈ 2cm。中央線（15cm＋ブラー）を跨ぐには 20px ほど要る。
+# 1車線は中央線が無いので狭く（路肩を越えない）、2車線は中央線を跨ぐため広く。
 NADIR_BRIDGE_PX = 20
+NADIR_BRIDGE_ONE_LANE_PX = 8
+
+
+def bridge_for_lanes(lanes: str | None) -> int:
+    """LLM の車線数から橋渡し幅を選ぶ。1車線は中央線が無い。"""
+    return NADIR_BRIDGE_ONE_LANE_PX if lanes == "one" else NADIR_BRIDGE_PX
 MIN_COVERAGE = 0.35
 ROW_RANGE_START_RATIO = 0.2
 ROW_RANGE_END_RATIO = 0.8
@@ -34,7 +41,9 @@ MAD_UNCERTAINTY_SCALE = 6.0 / 100.0
 NADIR_CONF_BLEND = 0.5
 
 
-def _boundaries(image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _boundaries(
+    image: np.ndarray, *, bridge_px: int = NADIR_BRIDGE_PX
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """各行で路面区間を取り、(行, 左x, 右x) を返す。"""
     size = image.shape[0]
     center = size // 2
@@ -50,7 +59,7 @@ def _boundaries(image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     row_end = int(size * ROW_RANGE_END_RATIO)
     for row in range(row_start, row_end):
         span = _expand_row(
-            image[row], model, threshold=COLOR_DISTANCE_MAX, bridge_px=NADIR_BRIDGE_PX
+            image[row], model, threshold=COLOR_DISTANCE_MAX, bridge_px=bridge_px
         )
         if span is None:
             continue
@@ -99,10 +108,11 @@ def measure_image(
     *,
     camera_height_m: float = 2.5,
     fov_deg: float = 140.0,
+    bridge_px: int = NADIR_BRIDGE_PX,
 ) -> dict[str, float | int | str | None]:
     """nadir 画像の道路幅。左右境界を平行線で近似して法線距離を測る。"""
     size = image.shape[0]
-    rows, lefts, rights = _boundaries(image)
+    rows, lefts, rights = _boundaries(image, bridge_px=bridge_px)
     if rows.size < MIN_ROWS_FOR_FIT:
         return {"width_m": None, "confidence": 0.0, "note": "nadir で路面区間を取れず"}
 
@@ -139,10 +149,13 @@ def measure_equirect(
     camera_height_m: float = 2.5,
     fov_deg: float = 120.0,
     size: int = 640,
+    bridge_px: int = NADIR_BRIDGE_PX,
 ) -> dict[str, float | int | str | None]:
     """equirect から真下視点を描画して幅測定。"""
     image = render(equirect, yaw_deg=0.0, pitch_deg=90.0, fov_deg=fov_deg, size=size)
-    return measure_image(image, camera_height_m=camera_height_m, fov_deg=fov_deg)
+    return measure_image(
+        image, camera_height_m=camera_height_m, fov_deg=fov_deg, bridge_px=bridge_px
+    )
 
 
 def merge_nadir(width: dict, nadir: dict) -> dict:

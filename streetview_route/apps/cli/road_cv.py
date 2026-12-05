@@ -180,6 +180,13 @@ def main(argv: list[str] | None = None) -> int:
                 camera_height_m=args.camera_height,
             )
         result = analyze(cam, rgb, use_lines=not args.no_lines)
+        # LLM を先に呼び、車線数で nadir の橋渡し幅を決める（1車線は中央線が無い）。
+        vlm: dict | None = None
+        if vlm_client is not None:
+            try:
+                vlm = road_vlm.ask_road(vlm_client, path.read_bytes())
+            except road_vlm.VlmError as exc:
+                result["vlm_error"] = str(exc)
         if pano_client is not None and item.get("pano_id"):
             try:
                 equirect = fetch_equirect(
@@ -192,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
                     equirect,
                     camera_height_m=args.camera_height,
                     fov_deg=args.pano_fov,
+                    bridge_px=road_nadir.bridge_for_lanes((vlm or {}).get("lanes")),
                 )
                 result["width"] = road_nadir.merge_nadir(result["width"], nadir)
             except (httpx.HTTPError, ValueError, OSError, RuntimeError, UnidentifiedImageError) as exc:
@@ -200,12 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         geometry_width = result["width"].get("geometry_width_m")
         if geometry_width is None:
             geometry_width = result["width"].get("width_m")
-        if vlm_client is not None:
-            try:
-                vlm = road_vlm.ask_road(vlm_client, path.read_bytes())
-                result["width"] = road_vlm.fuse(result["width"], vlm)
-            except road_vlm.VlmError as exc:
-                result["vlm_error"] = str(exc)
+        if vlm is not None:
+            result["width"] = road_vlm.fuse(result["width"], vlm)
         bev = result["bev"]
         seq = int(item.get("seq", len(records)))
         record = {
