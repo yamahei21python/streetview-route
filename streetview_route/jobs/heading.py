@@ -35,6 +35,9 @@ TILE_METADATA_URL = "https://tile.googleapis.com/v1/streetview/metadata"
 
 # Gemini の確信がこれ未満なら進行方向へ戻す（ヒューリスティックは壁を拾う）。
 MIN_CHOICE_CONFIDENCE = 0.20
+# 取得後に「道路を向いている」と認める確率。下回れば撮り直す。
+REAIM_MIN_PROBABILITY = 0.5
+REAIM_MAX_CANDIDATES = 5
 
 
 class HeadingError(RuntimeError):
@@ -157,17 +160,11 @@ def _gemini_answer(client: httpx.Client, body: dict, question: str) -> dict:
     return answer
 
 
-def gemini_road_probability(client: httpx.Client, image_url: str) -> float:
-    """1 枚の画像が「道路を向いている」確率。失敗は GeminiError。"""
+def road_probability_bytes(client: httpx.Client, content: bytes) -> float:
+    """取得済み画像が「道路を向いている」確率。失敗は GeminiError。"""
     if not _gemini_key():
         raise GeminiError("GEMINI_API_KEY が無い")
-    try:
-        response = client.get(image_url, headers={"User-Agent": UA}, timeout=30)
-    except httpx.HTTPError as exc:
-        raise GeminiError(f"候補画像を取得できない: {exc}") from exc
-    if response.status_code != 200:
-        raise GeminiError(f"候補画像が HTTP {response.status_code}")
-    data = base64.b64encode(response.content).decode("ascii")
+    data = base64.b64encode(content).decode("ascii")
     body = {
         "model": "gemini-decision-1",
         "input": [
@@ -194,6 +191,17 @@ def gemini_road_probability(client: httpx.Client, image_url: str) -> float:
         return float(answer["noul"])
     except (KeyError, TypeError, ValueError) as exc:
         raise GeminiError("Gemini 応答に road.noul が無い") from exc
+
+
+def gemini_road_probability(client: httpx.Client, image_url: str) -> float:
+    """1 枚の画像が「道路を向いている」確率。失敗は GeminiError。"""
+    try:
+        response = client.get(image_url, headers={"User-Agent": UA}, timeout=30)
+    except httpx.HTTPError as exc:
+        raise GeminiError(f"候補画像を取得できない: {exc}") from exc
+    if response.status_code != 200:
+        raise GeminiError(f"候補画像が HTTP {response.status_code}")
+    return road_probability_bytes(client, response.content)
 
 
 def gemini_choice(
@@ -420,3 +428,46 @@ def choose_heading(
         return HeadingChoice(forward, 0.0, "forward", error)
     error = "; ".join([gemini_error, *heuristic_errors]) or None
     return HeadingChoice(best_yaw, best_score, "heuristic", error)
+
+
+# ---------------------------------------------------------------- 撮り直し
+
+
+def reaim_candidates(
+    primary_yaw: int,
+    link_yaws: Sequence[int],
+    forward: float,
+    *,
+    limit: int = REAIM_MAX_CANDIDATES,
+) -> list[int]:
+    """壁を向いた画像の撮り直し候補。リンクと前後±45/90/135 を forward 順に。"""
+    pool = [int(round(yaw)) % 360 for yaw in link_yaws]
+    for delta in (45, -45, 90, -90, 135, -135):
+        pool.append(int(round(forward + delta)) % 360)
+    primary = int(round(primary_yaw)) % 360
+    unique = [yaw for yaw in dict.fromkeys(pool) if yaw != primary]
+    unique.sort(key=lambda yaw: abs((yaw - forward + 180) % 360 - 180))
+    return unique[: max(0, limit)]
+
+
+def choose_reaim(
+    primary_yaw: int,
+    primary_score: float,
+    scored: Sequence[tuple[int, float]],
+    *,
+    min_probability: float = REAIM_MIN_PROBABILITY,
+) -> int:
+    """候補のうち最初に閾値を超えた yaw。無ければ最良、改善なしなら primary。"""
+    primary = int(round(primary_yaw)) % 360
+    if primary_score >= min_probability:
+        return primary
+    best_yaw, best_score = primary, primary_score
+    for yaw, score in scored:
+        yaw = int(round(yaw)) % 360
+        if yaw == primary:
+            continue
+        if score >= min_probability:
+            return yaw
+        if score > best_score:
+            best_yaw, best_score = yaw, score
+    return best_yaw

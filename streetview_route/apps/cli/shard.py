@@ -15,6 +15,7 @@ import httpx
 
 from streetview_route.domain.geo import GeoMathImpl
 from streetview_route.jobs.heading import (
+    REAIM_MIN_PROBABILITY,
     UA,
     GeminiError,
     HeadingError,
@@ -22,7 +23,10 @@ from streetview_route.jobs.heading import (
     LinkHeadingError,
     choose_heading,
     choose_link_heading,
+    choose_reaim,
     link_headings,
+    reaim_candidates,
+    road_probability_bytes,
     route_forward_heading,
     yaw_url,
 )
@@ -125,7 +129,60 @@ def _decide_heading(
         choice = choose_heading(client, item, forward)
         source = choice.source
     error = "; ".join(filter(None, [*errors, choice.error])) or None
-    return HeadingChoice(choice.yaw, choice.score, source, error), forward
+    return HeadingChoice(choice.yaw, choice.score, choice.source, error), forward, links
+
+
+def _reaim(
+    item: SamplePoint,
+    links: list[tuple[int, str]],
+    forward: float,
+    primary_yaw: int,
+    body: bytes,
+) -> dict | None:
+    """route フォールバック画像が壁なら、リンク/前後方向へ向け直す。
+
+    Gemini が無い・失敗したときは何もしない（heading は変えない）。
+    """
+    if not os.environ.get("GEMINI_API_KEY"):
+        return None
+    with httpx.Client() as client:
+        try:
+            primary_score = road_probability_bytes(client, body)
+        except GeminiError as exc:
+            return {"skipped": str(exc)}
+        if primary_score >= REAIM_MIN_PROBABILITY:
+            return None
+        scored: list[tuple[int, float]] = []
+        candidates = reaim_candidates(
+            primary_yaw, [yaw for yaw, _pano in links], forward
+        )
+        if not candidates:
+            return None
+        for yaw in candidates:
+            try:
+                probe = client.get(
+                    yaw_url(item.image_url or "", yaw, size=256),
+                    headers={"User-Agent": UA},
+                    timeout=30,
+                )
+            except httpx.HTTPError:
+                continue
+            if probe.status_code != 200:
+                continue
+            try:
+                score = road_probability_bytes(client, probe.content)
+            except GeminiError:
+                continue
+            scored.append((yaw, score))
+            if score >= REAIM_MIN_PROBABILITY:
+                break
+    target = choose_reaim(primary_yaw, primary_score, scored)
+    return {
+        "from": int(round(primary_yaw)) % 360,
+        "to": target,
+        "primary_score": round(primary_score, 3),
+        "scored": [(yaw, round(score, 3)) for yaw, score in scored],
+    }
 
 
 def main() -> int:
@@ -184,7 +241,7 @@ def main() -> int:
     def fetch(item: SamplePoint) -> dict:
         client = httpx.Client()
         try:
-            choice, forward = _decide_heading(client, item, route, tile_session, server_key)
+            choice, forward, links = _decide_heading(client, item, route, tile_session, server_key)
             if choice.yaw != int(round(item.heading_deg)) % 360:
                 print(
                     f"heading seq={item.index} {item.heading_deg:.1f} -> {choice.yaw}"
@@ -228,6 +285,36 @@ def main() -> int:
         if not body:
             row["error"] = "空 body"
             return row
+        # route フォールバックは角の建物を向きやすい。取得後に確かめ、壁なら撮り直す。
+        if choice.source == "route" or (
+            choice.error and "前方にリンクが無い" in choice.error
+        ):
+            reaim = _reaim(item, links, forward, choice.yaw, body)
+            if reaim:
+                if reaim.get("to") != choice.yaw:
+                    new_url = yaw_url(item.image_url, reaim["to"])
+                    try:
+                        alt = httpx.get(
+                            new_url, headers={"User-Agent": UA}, timeout=60
+                        )
+                    except httpx.HTTPError as exc:
+                        reaim["error"] = f"撮り直し失敗: {type(exc).__name__}: {exc}"
+                    else:
+                        if alt.status_code == 200 and alt.content:
+                            body = alt.content
+                            item.heading_deg = float(reaim["to"])
+                            item.image_url = new_url
+                            row["heading_deg"] = float(reaim["to"])
+                            row["heading_source"] = "reaim"
+                        else:
+                            reaim["error"] = f"撮り直し HTTP {alt.status_code}"
+                row["heading_reaim"] = reaim
+                print(
+                    f"shard={shard} reaim seq={item.index}"
+                    f" from={reaim.get('from')} to={reaim.get('to')}"
+                    f" scores={reaim.get('scored')}",
+                    flush=True,
+                )
         try:
             with httpx.Client() as store_client:
                 stored = store_image(

@@ -164,3 +164,26 @@ def test_choose_link_heading_uses_route_when_only_side_streets(
         )
     assert choice.source == "route"
     assert choice.yaw == 52
+
+
+def test_reaim_candidates_ordered_by_forward_without_primary() -> None:
+    candidates = h.reaim_candidates(79, [160, 340], 82)
+    assert 79 not in candidates
+    assert candidates[:2] == [127, 37]  # forward±45（forward 82）
+    assert len(candidates) <= h.REAIM_MAX_CANDIDATES
+
+
+def test_choose_reaim_keeps_primary_when_it_is_road() -> None:
+    assert h.choose_reaim(79, 0.9, [(160, 0.95)]) == 79
+
+
+def test_choose_reaim_takes_first_candidate_over_threshold() -> None:
+    assert h.choose_reaim(79, 0.1, [(160, 0.2), (37, 0.7)]) == 37
+
+
+def test_choose_reaim_takes_best_when_none_pass() -> None:
+    assert h.choose_reaim(79, 0.3, [(160, 0.2), (37, 0.4)]) == 37
+
+
+def test_choose_reaim_keeps_primary_without_improvement() -> None:
+    assert h.choose_reaim(79, 0.3, [(160, 0.1)]) == 79

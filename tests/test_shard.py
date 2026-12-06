@@ -35,7 +35,7 @@ def test_decide_heading_ignores_links_without_session(
     monkeypatch.setattr(
         shard, "choose_heading", lambda *a, **k: HeadingChoice(90, 0.0, "forward")
     )
-    choice, forward = shard._decide_heading(None, _sample(), _route(), None, "key")
+    choice, forward, _links = shard._decide_heading(None, _sample(), _route(), None, "key")
     # session が無ければ links は LinkHeadingError。理由が残る。
     assert choice.error and "session" in choice.error.lower()
     assert forward == pytest.approx(90.0, abs=1.0)
@@ -49,7 +49,7 @@ def test_decide_heading_records_link_failure(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(
         shard, "choose_heading", lambda *a, **k: HeadingChoice(200, 0.8, "gemini")
     )
-    choice, forward = shard._decide_heading(None, _sample(), _route(), "sess", "key")
+    choice, forward, _links = shard._decide_heading(None, _sample(), _route(), "sess", "key")
     assert choice.yaw == 200
     assert choice.source == "gemini"
     assert choice.error and "links" in choice.error
@@ -63,7 +63,22 @@ def test_decide_heading_uses_links_when_present(monkeypatch: pytest.MonkeyPatch)
         "choose_link_heading",
         lambda client, sample, links, forward: HeadingChoice(220, 0.9, "link"),
     )
-    choice, _forward = shard._decide_heading(None, _sample(), _route(), "sess", "key")
+    choice, _forward, _links = shard._decide_heading(None, _sample(), _route(), "sess", "key")
     assert choice.yaw == 220
     assert choice.source == "link"
     assert choice.error is None
+
+
+def test_decide_heading_reports_route_source_on_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shard, "link_headings", lambda *a, **k: [(160, "a"), (340, "b")])
+    monkeypatch.setattr(
+        shard,
+        "choose_link_heading",
+        lambda *a, **k: HeadingChoice(79, 1.0, "route", "前方にリンクが無い"),
+    )
+    choice, _forward, links = shard._decide_heading(None, _sample(), _route(), "sess", "key")
+    # links はあるが yaw は路線方位。source を link と偽らない。
+    assert choice.source == "route"
+    assert links == [(160, "a"), (340, "b")]
