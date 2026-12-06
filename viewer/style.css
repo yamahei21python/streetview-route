@@ -349,6 +349,17 @@ button.ghost {
   word-break: break-all;
 }
 
+/* 向き要確認（heading_check が low / unverified のとき） */
+.heading-warn {
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fbbc04;
+  color: #202124;
+  font-weight: 600;
+  display: inline-block;
+}
+
 /* 道幅バッジ（road_audit.json があるときだけ出る） */
 .width-row {
   display: flex;

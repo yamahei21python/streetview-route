@@ -450,6 +450,15 @@ def reaim_candidates(
     return unique[: max(0, limit)]
 
 
+def check_heading(suspect: bool, final_score: float | None) -> str:
+    """取得画像の向きの信頼度。suspect は route フォールバック等の疑わしい経路。"""
+    if not suspect:
+        return "ok"
+    if final_score is None:
+        return "unverified"
+    return "ok" if final_score >= REAIM_MIN_PROBABILITY else "low"
+
+
 def choose_reaim(
     primary_yaw: int,
     primary_score: float,

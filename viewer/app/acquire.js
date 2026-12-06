@@ -135,6 +135,8 @@ export async function loadRun(run, note) {
         r2_key: item.r2_key,
         r2_url: item.r2_url,
         thumb_url: item.thumb_url || null,
+        heading_check: item.heading_check || null,
+        heading_score: item.heading_score,
         pano_id: item.pano_id,
         heading_deg: item.heading_deg,
         lat: item.lat,

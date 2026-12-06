@@ -18,6 +18,7 @@ from streetview_route.domain.geo import GeoMathImpl
 from streetview_route.jobs.heading import (
     REAIM_MIN_PROBABILITY,
     UA,
+    check_heading,
     GeminiError,
     HeadingError,
     HeadingChoice,
@@ -176,7 +177,13 @@ def _reaim(
             primary_yaw, [yaw for yaw, _pano in links], forward
         )
         if not candidates:
-            return None
+            return {
+                "from": int(round(primary_yaw)) % 360,
+                "to": int(round(primary_yaw)) % 360,
+                "primary_score": round(primary_score, 3),
+                "final_score": round(primary_score, 3),
+                "scored": [],
+            }
         for yaw in candidates:
             try:
                 probe = client.get(
@@ -196,10 +203,14 @@ def _reaim(
             if score >= REAIM_MIN_PROBABILITY:
                 break
     target = choose_reaim(primary_yaw, primary_score, scored)
+    final_score = primary_score
+    if target != int(round(primary_yaw)) % 360:
+        final_score = dict(scored).get(target, primary_score)
     return {
         "from": int(round(primary_yaw)) % 360,
         "to": target,
         "primary_score": round(primary_score, 3),
+        "final_score": round(final_score, 3),
         "scored": [(yaw, round(score, 3)) for yaw, score in scored],
     }
 
@@ -287,6 +298,8 @@ def main() -> int:
             "error": None,
             "thumb_key": None,
             "thumb_url": None,
+            "heading_check": "ok",
+            "heading_score": None,
         }
         try:
             response = httpx.get(
@@ -307,9 +320,10 @@ def main() -> int:
             row["error"] = "空 body"
             return row
         # route フォールバックは角の建物を向きやすい。取得後に確かめ、壁なら撮り直す。
-        if choice.source == "route" or (
+        suspect = choice.source == "route" or bool(
             choice.error and "前方にリンクが無い" in choice.error
-        ):
+        )
+        if suspect:
             reaim = _reaim(item, links, forward, choice.yaw, body)
             if reaim:
                 if reaim.get("to") != choice.yaw:
@@ -330,6 +344,14 @@ def main() -> int:
                         else:
                             reaim["error"] = f"撮り直し HTTP {alt.status_code}"
                 row["heading_reaim"] = reaim
+                final = reaim.get("final_score", reaim.get("primary_score"))
+                if reaim.get("skipped"):
+                    final = None
+                elif reaim.get("error"):
+                    # 撮り直しが失敗したら実際に保存された画像は元の向きのまま。
+                    final = reaim.get("primary_score")
+                row["heading_check"] = check_heading(True, final)
+                row["heading_score"] = final
                 print(
                     f"shard={shard} reaim seq={item.index}"
                     f" from={reaim.get('from')} to={reaim.get('to')}"

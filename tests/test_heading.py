@@ -187,3 +187,19 @@ def test_choose_reaim_takes_best_when_none_pass() -> None:
 
 def test_choose_reaim_keeps_primary_without_improvement() -> None:
     assert h.choose_reaim(79, 0.3, [(160, 0.1)]) == 79
+
+
+def test_check_heading_ok_when_not_suspect() -> None:
+    assert h.check_heading(False, None) == "ok"
+
+
+def test_check_heading_unverified_without_score() -> None:
+    assert h.check_heading(True, None) == "unverified"
+
+
+def test_check_heading_low_below_threshold() -> None:
+    assert h.check_heading(True, h.REAIM_MIN_PROBABILITY - 0.1) == "low"
+
+
+def test_check_heading_ok_at_threshold() -> None:
+    assert h.check_heading(True, h.REAIM_MIN_PROBABILITY) == "ok"

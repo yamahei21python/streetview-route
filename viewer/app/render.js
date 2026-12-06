@@ -185,6 +185,18 @@ export function renderAcquired() {
     link.download = name;
     link.textContent = "DL " + name;
     card.appendChild(link);
+    if (item.heading_check === "low" || item.heading_check === "unverified") {
+      const warn = document.createElement("div");
+      warn.className = "heading-warn";
+      warn.textContent = "向き要確認";
+      warn.title =
+        item.heading_check === "unverified"
+          ? "向きの検証ができていない（Gemini 無効など）。道路を向いているか目視で確認"
+          : "向きを直しても道路と判定できなかった（スコア " +
+            (item.heading_score == null ? "?" : item.heading_score) +
+            "）。目視で確認";
+      card.appendChild(warn);
+    }
     const audit = state.audit && state.audit[item.seq];
     if (audit) {
       card.appendChild(widthRow(audit));

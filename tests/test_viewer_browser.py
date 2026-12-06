@@ -197,7 +197,13 @@ MANIFEST = {
     "items": [
         {"seq": 0, "status": "saved", "r2_key": "runs/r/images/0000.jpg"},
         {"seq": 1, "status": "saved", "r2_key": "runs/r/images/0001.jpg"},
-        {"seq": 2, "status": "saved", "r2_key": "runs/r/images/0002.jpg"},
+        {
+            "seq": 2,
+            "status": "saved",
+            "r2_key": "runs/r/images/0002.jpg",
+            "heading_check": "low",
+            "heading_score": 0.24,
+        },
         {"seq": 3, "status": "saved", "r2_key": "runs/r/images/0003.jpg"},
     ]
 }
@@ -236,6 +242,8 @@ def test_width_badges_and_summary(browser, viewer_url: str) -> None:
         labels = page.locator(".width-label").all_inner_texts()
         assert labels == ["9.2m", "3.2m", "1.8m", "—"]
         assert page.locator(".width-warn").count() == 2  # 3.2 と 1.8
+        # 向きの検証に落ちた画像は「向き要確認」を出す
+        assert page.locator(".heading-warn").count() == 1
         summary = page.inner_text("#acquire-width-summary")
         assert "1.8〜9.2m" in summary
         assert "要目視確認" in summary
