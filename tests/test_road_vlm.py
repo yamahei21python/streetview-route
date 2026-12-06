@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from streetview_route.jobs.road_cv import Bev, estimate_width
 from streetview_route.jobs.road_vlm import _expected_width, fuse, parse_answers
 
 
@@ -101,3 +102,30 @@ def test_scene_rules_bias_and_preference() -> None:
     }
     # LLM が無いときは現行どおり補正する
     assert scene_rules({})["bias"] is True
+
+
+def test_estimate_width_prefer_selects_requested_method(monkeypatch) -> None:
+    import streetview_route.jobs.road_cv as cv
+    import numpy as np
+
+    bev = Bev(np.zeros((2, 2, 3), dtype=np.uint8), np.array([-1.0, 1.0]), np.array([8.0, 18.0]))
+    common = {"width_m": 6.0, "mad_m": 0.1, "confidence": 0.8, "rows": 2}
+    monkeypatch.setattr(cv, "color_grad", lambda *_args, **_kwargs: np.ones((2, 2)))
+    monkeypatch.setattr(cv, "road_like", lambda *_args, **_kwargs: np.ones((2, 2), dtype=bool))
+    monkeypatch.setattr(cv, "paint_mask", lambda *_args, **_kwargs: np.zeros((2, 2), dtype=bool))
+    monkeypatch.setattr(cv, "_surface_width", lambda *_args, **_kwargs: {**common, "width_m": 5.0, "wider_than_range": False})
+    monkeypatch.setattr(cv, "_model_width", lambda *_args, **_kwargs: {**common, "width_m": 7.0, "wider_than_range": False})
+    monkeypatch.setattr(cv, "_edge_lines", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(cv, "_lines_width", lambda *_args, **_kwargs: {**common, "width_m": 9.0})
+
+    assert estimate_width(bev, prefer="lines")["width_m"] == 9.0
+    # mask は model/surface の中央値
+    assert estimate_width(bev, prefer="mask")["width_m"] == 6.0
+    assert estimate_width(bev, prefer="median")["width_m"] == 7.0
+
+
+def test_bias_scene_is_or_with_spread() -> None:
+    from streetview_route.jobs.road_pipeline import bias_needed
+
+    assert bias_needed(1.1, spread_threshold=1.4, scene_bias=True)
+    assert not bias_needed(1.1, spread_threshold=1.4, scene_bias=False)

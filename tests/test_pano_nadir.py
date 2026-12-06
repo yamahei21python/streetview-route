@@ -46,6 +46,14 @@ def test_merge_nadir_prefers_nadir_when_confident() -> None:
     assert merged["geometry_width_m"] == 10.0
 
 
+def test_merge_nadir_uses_residual_uncertainty() -> None:
+    merged = merge_nadir(
+        {"width_m": 10.0, "uncertainty_m": 0.1, "confidence": 0.2},
+        {"width_m": 6.0, "confidence": 0.9, "residual_px": 8.0},
+    )
+    assert merged["uncertainty_m"] > 0.1
+
+
 def test_merge_nadir_ignores_unreliable() -> None:
     width = {"width_m": 10.0, "confidence": 0.5}
     merged = merge_nadir(width, {"width_m": 3.0, "confidence": 0.1})

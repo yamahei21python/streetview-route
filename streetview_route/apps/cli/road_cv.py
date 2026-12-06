@@ -78,12 +78,15 @@ def main(argv: list[str] | None = None) -> int:
                     if args.narrow_bias is not None
                     else params.narrow_bias_m
                 ),
+                narrow_bias_below_m=params.narrow_bias_below_m,
+                bias_spread_ratio=params.bias_spread_ratio,
                 pano_zoom=(
                     args.pano_zoom if args.pano_zoom is not None else params.pano_zoom
                 ),
                 pano_fov=(
                     args.pano_fov if args.pano_fov is not None else params.pano_fov
                 ),
+                osm_max_distance_m=params.osm_max_distance_m,
                 use_pano=args.pano,
             ),
             vlm_client=vlm_client,

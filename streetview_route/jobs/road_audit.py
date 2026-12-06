@@ -114,9 +114,17 @@ def merge_all(
     items: Iterable[dict],
     images: dict[int, dict],
     ways: Sequence[RoadWay],
+    *,
+    max_distance_m: float = 30.0,
 ) -> list[dict]:
     return [
-        merge_sample(item, images.get(int(item.get("seq", -1))), ways) for item in items
+        merge_sample(
+            item,
+            images.get(int(item.get("seq", -1))),
+            ways,
+            max_distance_m=max_distance_m,
+        )
+        for item in items
     ]
 
 

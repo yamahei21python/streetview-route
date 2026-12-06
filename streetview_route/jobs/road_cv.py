@@ -556,8 +556,9 @@ def estimate_width(
     x_limit_m: float = 9.0,
     min_half_width_m: float = 1.2,
     use_lines: bool = True,
+    prefer: str = "median",
 ) -> dict:
-    """幅は 3 系統で測り、中央値を採る。
+    """幅は 3 系統で測り、指定された優先方式または中央値を採る。
 
     1. model   — 路面の色モデルから左右へ伸ばす（既定）
     2. surface — 路面マスクの境界
@@ -607,11 +608,26 @@ def estimate_width(
         }
 
     numbers = sorted(float(item["width_m"]) for _name, item in available)
-    width_m = float(np.median(numbers))
+    by_name = {name: item for name, item in available}
+    if prefer == "lines" and "edge_lines" in by_name:
+        selected = by_name["edge_lines"]
+    elif prefer == "mask":
+        mask_widths = [
+            float(by_name[name]["width_m"])
+            for name in ("model", "surface")
+            if name in by_name
+        ]
+        selected = (
+            {"width_m": float(np.median(mask_widths))} if mask_widths else None
+        )
+    else:
+        selected = None
+    width_m = float(selected["width_m"]) if selected else float(np.median(numbers))
     spread = float(numbers[-1] - numbers[0])
     agreement = max(0.0, 1.0 - min(1.0, spread / max(1.0, width_m)))
-    nearest_name, nearest = min(
-        available, key=lambda pair: abs(float(pair[1]["width_m"]) - width_m)
+    nearest_name, nearest = (
+        next((pair for pair in available if pair[1] is selected), None)
+        or min(available, key=lambda pair: abs(float(pair[1]["width_m"]) - width_m))
     )
     confidence = float(nearest["confidence"]) * (0.5 + 0.5 * agreement)
     mad = float(nearest.get("mad_m") or 0.0)
@@ -839,10 +855,16 @@ def _supports(abs_gx: np.ndarray, band: dict, cam: Camera) -> dict:
 # ---------------------------------------------------------------- まとめ
 
 
-def analyze(cam: Camera, rgb: np.ndarray, *, use_lines: bool = True) -> dict:
+def analyze(
+    cam: Camera,
+    rgb: np.ndarray,
+    *,
+    use_lines: bool = True,
+    prefer: str = "median",
+) -> dict:
     """1 枚分。数値は推定。根拠（samples/bands）も返す。"""
     bev = to_bev(cam, rgb)
-    width = estimate_width(bev, use_lines=use_lines)
+    width = estimate_width(bev, use_lines=use_lines, prefer=prefer)
     overhead = detect_overhead(cam, rgb)
     overhead["wires"] = detect_wires(cam, rgb)
     if overhead["wires"]["present"] and overhead.get("min_clearance_m") is None:

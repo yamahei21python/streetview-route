@@ -153,7 +153,10 @@ def run_batch(
             records_error = None
         if ways:
             merged = merge_all(
-                items, {int(r["seq"]): r for r in records if "seq" in r}, ways
+                items,
+                {int(r["seq"]): r for r in records if "seq" in r},
+                ways,
+                max_distance_m=options.osm_max_distance_m,
             )
             summary = summarize(merged)
     else:

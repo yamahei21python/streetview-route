@@ -29,8 +29,11 @@ class PipelineOptions:
     camera_height_m: float = 2.5
     fov_deg: float = 90.0
     narrow_bias: float = NARROW_BIAS_M
+    narrow_bias_below_m: float = NARROW_BIAS_BELOW_M
+    bias_spread_ratio: float = BIAS_SPREAD_RATIO
     pano_zoom: int = 3
     pano_fov: float = 140.0
+    osm_max_distance_m: float = 30.0
     use_pano: bool = False
 
 
@@ -42,6 +45,16 @@ def spread_ratio(width: dict) -> float | None:
     values = np.asarray([item["width_m"] for item in samples], dtype=np.float64)
     low = max(float(np.percentile(values, 10)), 0.1)
     return float(np.percentile(values, 90)) / low
+
+
+def bias_needed(
+    spread: float | None,
+    *,
+    spread_threshold: float,
+    scene_bias: bool = False,
+) -> bool:
+    """幅のばらつき、または LLM の交差点/開口判定で補正する。"""
+    return spread is None or spread > spread_threshold or scene_bias
 
 
 def analyze_item(
@@ -56,16 +69,21 @@ def analyze_item(
     pano_cache: Path | None = None,
 ) -> dict[str, Any]:
     """1枚分の record を返す。bev は含めない（描画用に `_bev` で返す）。"""
-    result = analyze(cam, rgb, use_lines=options.use_lines)
-    bev = result.get("bev")
-
-    # LLM を先に呼び、車線数で nadir の橋渡し幅を決める（1車線は中央線が無い）。
+    # LLM を先に呼び、幅の集約方法と nadir の橋渡し幅を決める。
     vlm: dict | None = None
+    vlm_error: str | None = None
     if vlm_client is not None:
         try:
             vlm = road_vlm.ask_road(vlm_client, image_path.read_bytes())
         except road_vlm.VlmError as exc:
-            result["vlm_error"] = str(exc)
+            vlm_error = str(exc)
+    rules = road_vlm.scene_rules(vlm or {})
+    result = analyze(
+        cam, rgb, use_lines=options.use_lines, prefer=rules["prefer"]
+    )
+    if vlm_error is not None:
+        result["vlm_error"] = vlm_error
+    bev = result.get("bev")
 
     if pano_client is not None and item.get("pano_id"):
         try:
@@ -93,17 +111,21 @@ def analyze_item(
         result["width"] = road_vlm.fuse(result["width"], vlm)
 
     raw_width = result["width"].get("width_m")
-    rules = road_vlm.scene_rules(vlm or {})
     result["width"]["scene_rules"] = rules
     spread = spread_ratio(result["width"])
     result["width"]["spread_ratio"] = round(spread, 2) if spread is not None else None
     # ばらつきが小さい（一様な道路）なら補正しない。交差点の混入時だけ引く。
-    need_bias = spread is None or spread > BIAS_SPREAD_RATIO
+    scene_bias = vlm is not None and bool(rules["bias"])
+    need_bias = bias_needed(
+        spread,
+        spread_threshold=options.bias_spread_ratio,
+        scene_bias=scene_bias,
+    )
     if (
         options.narrow_bias > 0
         and need_bias
         and raw_width is not None
-        and raw_width < NARROW_BIAS_BELOW_M
+        and raw_width < options.narrow_bias_below_m
     ):
         corrected = max(0.5, float(raw_width) - options.narrow_bias)
         result["width"]["raw_width_m"] = raw_width

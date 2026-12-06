@@ -175,7 +175,7 @@ def merge_nadir(width: dict, nadir: dict) -> dict:
     # mad_px は回転探索時代の幅ばらつき名残。現在は残差pxの近似として扱う。
     uncertainty = max(
         UNCERTAINTY_MIN_RATIO * fused,
-        MAD_UNCERTAINTY_SCALE * float(nadir.get("mad_px") or 0.0),
+        MAD_UNCERTAINTY_SCALE * float(nadir.get("residual_px") or 0.0),
     )
     return {
         **width,

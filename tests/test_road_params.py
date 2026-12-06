@@ -22,6 +22,21 @@ def test_reads_values() -> None:
     assert params.fov_deg == DEFAULTS.fov_deg
 
 
+def test_reads_all_calibration_values() -> None:
+    params = from_config(
+        {
+            "road": {
+                "narrow_bias_below_m": 7.0,
+                "bias_spread_ratio": 1.8,
+                "osm_max_distance_m": 42.0,
+            }
+        }
+    )
+    assert params.narrow_bias_below_m == 7.0
+    assert params.bias_spread_ratio == 1.8
+    assert params.osm_max_distance_m == 42.0
+
+
 def test_invalid_values_fall_back() -> None:
     params = from_config(
         {"road": {"camera_height_m": -1, "fov_deg": "x", "bias_spread_ratio": 0.5}}
