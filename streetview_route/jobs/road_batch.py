@@ -13,7 +13,7 @@ from typing import Callable
 
 import httpx
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from streetview_route.jobs import road_vlm
 from streetview_route.jobs.road_audit import merge_all, summarize
@@ -111,7 +111,12 @@ def run_batch(
         if not path.is_file():
             records.append({"seq": item.get("seq"), "error": f"missing {path}"})
             continue
-        rgb = np.asarray(Image.open(path).convert("RGB"))
+        try:
+            with Image.open(path) as image:
+                rgb = np.asarray(image.convert("RGB"))
+        except (UnidentifiedImageError, OSError):
+            records.append({"seq": item.get("seq"), "error": "画像を読めない"})
+            continue
         if cam is None:
             cam = Camera(
                 width=rgb.shape[1],

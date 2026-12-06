@@ -74,7 +74,12 @@ def analyze_item(
     vlm_error: str | None = None
     if vlm_client is not None:
         try:
-            vlm = road_vlm.ask_road(vlm_client, image_path.read_bytes())
+            vlm = road_vlm.ask_road(
+                vlm_client,
+                image_path.read_bytes(),
+                camera_height_m=options.camera_height_m,
+                fov_deg=options.fov_deg,
+            )
         except road_vlm.VlmError as exc:
             vlm_error = str(exc)
     rules = road_vlm.scene_rules(vlm or {})

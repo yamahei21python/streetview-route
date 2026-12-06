@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from streetview_route.jobs.road_cv import Bev, estimate_width
-from streetview_route.jobs.road_vlm import _expected_width, fuse, parse_answers
+from streetview_route.jobs.road_vlm import _expected_width, ask_road, fuse, parse_answers
 
 
 def _answers(**overrides):
@@ -37,6 +37,31 @@ def test_parse_answers_normalizes() -> None:
     assert parsed["road_visible"] is True
     assert parsed["parked"] is False
     assert parsed["confidence"] == pytest.approx(0.7)
+
+
+def test_ask_road_uses_requested_camera_geometry(monkeypatch) -> None:
+    class Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"answers": _answers()}
+
+    class Client:
+        def __init__(self):
+            self.body = None
+
+        def post(self, _url, **kwargs):
+            self.body = kwargs["json"]
+            return Response()
+
+    client = Client()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    ask_road(client, b"image", camera_height_m=2.0, fov_deg=70.0)
+
+    instructions = client.body["questions"]["width_class"]["instructions"]
+    assert "2.0 m above the road" in instructions
+    assert "70.0 degrees horizontally" in instructions
 
 
 def test_expected_width_from_probabilities() -> None:

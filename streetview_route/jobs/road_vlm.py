@@ -6,6 +6,7 @@ LLM は粗い（級）が、幾何は精密で曖昧。级で幾何の候補を�
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import os
 from typing import Any
@@ -50,8 +51,8 @@ _QUESTIONS = {
             "Judge the width of the DRIVEABLE CARRIAGEWAY edge to edge, excluding "
             "shoulders, sidewalks, gravel, fields and parking areas. Judge the WHOLE "
             "carriageway in both directions, not only the lane the camera is in. "
-            "The camera is 2.5 m above the road and the image spans 90 degrees "
-            "horizontally. Japan: one lane is about 3.0-3.5 m."
+            "The camera is {camera_height_m} m above the road and the image spans "
+            "{fov_deg} degrees horizontally. Japan: one lane is about 3.0-3.5 m."
         ),
         "criteria": {
             "under_3_5": "Narrower than one lane; a single car barely fits; no centre line.",
@@ -158,11 +159,22 @@ def available() -> bool:
     return bool(os.environ.get("GEMINI_API_KEY"))
 
 
-def ask_road(client: httpx.Client, image: bytes, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
+def ask_road(
+    client: httpx.Client,
+    image: bytes,
+    *,
+    camera_height_m: float = 2.5,
+    fov_deg: float = 90.0,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> dict:
     """Gemini Decision 1 に道路画像を投げ、正規化済み判定を返す。"""
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise VlmError("GEMINI_API_KEY が無い")
+    questions = copy.deepcopy(_QUESTIONS)
+    questions["width_class"]["instructions"] = questions["width_class"][
+        "instructions"
+    ].format(camera_height_m=camera_height_m, fov_deg=fov_deg)
     body: dict[str, Any] = {
         "model": MODEL,
         "input": [
@@ -177,7 +189,7 @@ def ask_road(client: httpx.Client, image: bytes, *, timeout_s: float = DEFAULT_T
                 "resolution": "high",
             },
         ],
-        "questions": _QUESTIONS,
+        "questions": questions,
     }
     try:
         response = client.post(
