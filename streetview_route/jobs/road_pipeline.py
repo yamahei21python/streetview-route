@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import httpx
 import numpy as np
 
 from streetview_route.jobs import road_nadir, road_vlm
 from streetview_route.jobs.road_cv import Camera, analyze
+from streetview_route.jobs.road_types import SampleRecord
 from streetview_route.providers.pano_tiles import fetch_equirect
 
 # 狭い道は白線が無く、側溝・路肩まで拾って約1.8m過大になる。
@@ -67,7 +67,7 @@ def analyze_item(
     vlm_client: httpx.Client | None = None,
     pano_client: httpx.Client | None = None,
     pano_cache: Path | None = None,
-) -> dict[str, Any]:
+) -> SampleRecord:
     """1枚分の record を返す。bev は含めない（描画用に `_bev` で返す）。"""
     # LLM を先に呼び、幅の集約方法と nadir の橋渡し幅を決める。
     vlm: dict | None = None

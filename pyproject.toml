@@ -35,6 +35,7 @@ packages = [
   "streetview_route.apps.cli",
   "streetview_route.apps.cli.bench",
   "streetview_route.jobs",
+  "streetview_route.experimental",
 ]
 
 [tool.pytest.ini_options]

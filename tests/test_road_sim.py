@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from streetview_route.jobs.road_sim import BevMask, measure_bev
+from streetview_route.experimental.road_sim import BevMask, measure_bev
 
 
 def _bev(mask: np.ndarray):

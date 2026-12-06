@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from streetview_route.jobs import bev_geometry as bev
+from streetview_route.jobs.road_types import OverheadResult, SampleRecord, WidthResult
 
 # 画素→地面の逆射影で、地平線に近すぎる行は誤差が爆発する。
 MIN_GROUND_DV_PX = 8.0
@@ -505,7 +506,7 @@ def estimate_width(
     min_half_width_m: float = 1.2,
     use_lines: bool = True,
     prefer: str = "median",
-) -> dict:
+) -> WidthResult:
     """幅は 3 系統で測り、指定された優先方式または中央値を採る。
 
     1. model   — 路面の色モデルから左右へ伸ばす（既定）
@@ -568,7 +569,9 @@ def estimate_width(
 # ---------------------------------------------------------------- 頭上
 
 
-def detect_overhead(cam: Camera, rgb: np.ndarray, *, min_run_px: int = 55) -> dict:
+def detect_overhead(
+    cam: Camera, rgb: np.ndarray, *, min_run_px: int = 55
+) -> OverheadResult:
     """水平エッジ帯＋鉛直支持物から頭上構造物を探す。"""
     abs_gx = color_grad(rgb, axis=1)
     abs_gy = color_grad(rgb, axis=0)
@@ -758,7 +761,7 @@ def analyze(
     *,
     use_lines: bool = True,
     prefer: str = "median",
-) -> dict:
+) -> SampleRecord:
     """1 枚分。数値は推定。根拠（samples/bands）も返す。"""
     bev = to_bev(cam, rgb)
     width = estimate_width(bev, use_lines=use_lines, prefer=prefer)

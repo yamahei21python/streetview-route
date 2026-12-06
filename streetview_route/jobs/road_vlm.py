@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from streetview_route.jobs.road_types import WidthResult
+
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"
 DEFAULT_TIMEOUT_S = 90.0
@@ -310,7 +312,7 @@ def _expected_width(vlm: dict) -> tuple[float, float]:
     return mean, float(variance ** 0.5)
 
 
-def fuse(width: dict, vlm: dict) -> dict:
+def fuse(width: dict, vlm: dict) -> WidthResult:
     """LLM の幅分布と幾何推定を、信頼度で重み付けして混ぜる。
 
     幾何は級の外へ飛ぶことがある（路肩の混同）。LLM は粗いが意味判断ができる。

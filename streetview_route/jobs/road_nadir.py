@@ -11,6 +11,7 @@ import numpy as np
 
 from streetview_route.jobs.pano_view import render
 from streetview_route.jobs.bev_geometry import expand_row
+from streetview_route.jobs.road_types import WidthResult
 from streetview_route.providers.pano_tiles import fov_px
 
 ROAD_MODEL_HALF_PX = 20
@@ -158,7 +159,7 @@ def measure_equirect(
     )
 
 
-def merge_nadir(width: dict, nadir: dict) -> dict:
+def merge_nadir(width: WidthResult, nadir: dict) -> WidthResult:
     """nadir の幅を前方推定に混ぜる。nadir の方が構造的に信頼できる。"""
     value = nadir.get("width_m")
     if not value:

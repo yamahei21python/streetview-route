@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from streetview_route.jobs.road_types import VerdictItem, VerdictRoute
+
 DEFAULT_MARGIN_M = 0.5
 
 
@@ -38,7 +40,7 @@ def judge_sample(
     vehicle: Vehicle,
     margin_m: float = DEFAULT_MARGIN_M,
     wires: bool = False,
-) -> dict:
+) -> VerdictItem:
     reasons: list[str] = []
     if width_m is None:
         return {"risk": "unknown", "side_margin_m": None, "height_margin_m": None, "reasons": ["幅が不明"]}
@@ -75,7 +77,7 @@ def judge_sample(
     }
 
 
-def judge_route(records: list[dict], vehicle: Vehicle, *, margin_m: float = DEFAULT_MARGIN_M) -> dict:
+def judge_route(records: list[dict], vehicle: Vehicle, *, margin_m: float = DEFAULT_MARGIN_M) -> VerdictRoute:
     judged: list[dict] = []
     for record in records:
         width = record.get("width") or {}
