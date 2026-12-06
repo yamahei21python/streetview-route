@@ -337,8 +337,31 @@ export async function acquireImages() {
   renderAcquired();
 }
 
+let zipLoader = null;
+
+// ZIP は滅多に使わない。初回クリックまで読み込まない（初期表示を遅らせない）。
+function loadZipLibrary() {
+  if (window.JSZip) return Promise.resolve(true);
+  if (!zipLoader) {
+    zipLoader = new Promise(function (resolve) {
+      const script = document.createElement("script");
+      script.src =
+        "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
+      script.onload = function () {
+        resolve(Boolean(window.JSZip));
+      };
+      script.onerror = function () {
+        zipLoader = null;
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return zipLoader;
+}
+
 export async function downloadZip() {
-  if (!window.JSZip) {
+  if (!(await loadZipLibrary())) {
     el.acquireStatus.textContent = "ZIP ライブラリを読み込めない";
     return;
   }
