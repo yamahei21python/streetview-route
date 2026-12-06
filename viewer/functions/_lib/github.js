@@ -1,13 +1,7 @@
 // GitHub Actions 連携の共通部品。status / body / detail の文字列は各 handler が持つ。
+export { json } from "./http.js";
 export const RUN_RE = /^gh-[A-Za-z0-9._-]+$/;
 export const DEFAULT_REF = "main";
-
-export function json(payload, status) {
-  return new Response(JSON.stringify(payload), {
-    status: status || 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
 
 export function githubHeaders(token) {
   return {

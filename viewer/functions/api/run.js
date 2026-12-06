@@ -1,5 +1,7 @@
 // GitHub Actions の workflow_dispatch を起動する（Basic Auth 内側）。
 import { dispatchWorkflow, json } from "../_lib/github.js";
+const PROBE_WORKFLOW = "google_web_probe.yml";
+const AUDIT_WORKFLOW = "road_audit.yml";
 
 export async function onRequestPost(context) {
   const token = context.env.GITHUB_TOKEN;
@@ -39,7 +41,7 @@ export async function onRequestPost(context) {
       };
     });
 
-  const response = await dispatchWorkflow(token, repo, "google_web_probe.yml", {
+  const response = await dispatchWorkflow(token, repo, PROBE_WORKFLOW, {
     run_id: runId,
     job: JSON.stringify(job),
     shards: JSON.stringify(shards),
@@ -55,7 +57,7 @@ export async function onRequestPost(context) {
   // 画像と並列に道幅も回す（pano_id は見積時点で確定している）。
   let auditStarted = false;
   if (withAudit && auditItems.length) {
-    const auditResponse = await dispatchWorkflow(token, repo, "road_audit.yml", {
+    const auditResponse = await dispatchWorkflow(token, repo, AUDIT_WORKFLOW, {
       run_id: runId,
       items: JSON.stringify(auditItems),
     });
@@ -68,6 +70,6 @@ export async function onRequestPost(context) {
   return json({
     run_id: runId,
     audit_started: auditStarted,
-    run_url: `https://github.com/${repo}/actions/workflows/google_web_probe.yml`,
+    run_url: `https://github.com/${repo}/actions/workflows/${PROBE_WORKFLOW}`,
   });
 }

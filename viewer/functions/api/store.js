@@ -1,10 +1,5 @@
 // GitHub Actions からの成果物保存（X-Store-Token 必須。Basic Auth は middleware がバイパス）。
-function json(payload, status) {
-  return new Response(JSON.stringify(payload), {
-    status: status || 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
+import { json } from "../_lib/http.js";
 
 export async function onRequestPost(context) {
   const expected = context.env.STORE_TOKEN;

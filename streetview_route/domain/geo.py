@@ -13,6 +13,19 @@ from streetview_route.domain.types import Point
 EARTH_RADIUS_M = 6371008.8
 
 
+def haversine_m(a: Point, b: Point) -> float:
+    """2点間のhaversine距離。単位はメートル。"""
+    lat1 = math.radians(a[0])
+    lat2 = math.radians(b[0])
+    dlat = lat2 - lat1
+    dlng = math.radians(b[1] - a[1])
+    h = (
+        math.sin(dlat / 2.0) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2.0) ** 2
+    )
+    return 2.0 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, h))))
+
+
 class GeoMathImpl:
     """types.GeoMath の実装。状態を持たない。"""
 
@@ -80,17 +93,7 @@ class GeoMathImpl:
 
     def distance_m(self, a: Point, b: Point) -> float:
         """haversine。単位はメートル。"""
-        lat1 = math.radians(a[0])
-        lat2 = math.radians(b[0])
-        dlat = lat2 - lat1
-        dlng = math.radians(b[1] - a[1])
-
-        h = (
-            math.sin(dlat / 2.0) ** 2
-            + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2.0) ** 2
-        )
-        # 数値誤差で 1 を超えると sqrt が domain error になる
-        return 2.0 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, h))))
+        return haversine_m(a, b)
 
     # ------------------------------------------------------------ 方位
 

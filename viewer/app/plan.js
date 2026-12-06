@@ -55,16 +55,7 @@ export async function submitPlan() {
     return;
   }
 
-  const body = {
-    origin: origin,
-    destination: destination,
-    waypoints: waypointValues(),
-    mode: el.mode.value,
-    provider: "google_static",
-    density_mode: currentDensityMode(),
-    target_images: Number(el.targetImages.value) || 20,
-    interval_m: Number(el.intervalM.value) || 100,
-  };
+  const body = planRequestBody();
 
   el.planButton.disabled = true;
   el.planButton.textContent = "計画中…";

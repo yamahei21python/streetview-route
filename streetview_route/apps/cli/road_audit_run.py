@@ -33,6 +33,13 @@ USER_AGENT = (
 )
 
 
+def _required_env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"必須環境変数 {name} が未設定")
+    return value
+
+
 def thumbnail_url(pano_id: str, heading_deg: float) -> str:
     yaw = int(round(heading_deg)) % 360
     return (
@@ -91,10 +98,10 @@ def download_images(
 
 
 def main() -> int:
-    run_id = os.environ["AUDIT_RUN"]
-    items = json.loads(os.environ["AUDIT_ITEMS"])
-    store_url = os.environ["STORE_URL"]
-    store_token = os.environ["STORE_TOKEN"]
+    run_id = _required_env("AUDIT_RUN")
+    items = json.loads(_required_env("AUDIT_ITEMS"))
+    store_url = _required_env("STORE_URL")
+    store_token = _required_env("STORE_TOKEN")
     work = Path(os.environ.get("AUDIT_DIR", ".ci/audit"))
     images_dir = work / "images"
     manifest_path = work / "manifest.json"

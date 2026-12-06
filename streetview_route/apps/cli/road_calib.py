@@ -7,16 +7,13 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import sys
 import zipfile
 from pathlib import Path
 
-from streetview_route.jobs.published_width import (
-    WIDTH_CLASS_LABEL,
-    compare,
-    load_n13,
-)
+from streetview_route.jobs.published_width import compare, load_n13
 
 
 def _load_geojson(path: Path, *, bbox=None) -> list:
@@ -104,9 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("confusion:", result["confusion"])
     else:
-        labels = {
-            pair.get("published_class"): 0 for pair in result["pairs"]
-        }
+        labels = Counter(pair.get("published_class") for pair in result["pairs"])
         print("公表幅員が「不明」か、道路が見つからない。内訳:", labels)
 
     if args.out:

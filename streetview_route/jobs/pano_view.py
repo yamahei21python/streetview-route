@@ -41,6 +41,6 @@ def render(
 
     lon = np.arctan2(x2, z2)
     lat = np.arcsin(np.clip(y1, -1.0, 1.0))
-    px = ((lon / (2 * math.pi) + 0.5) * width).astype(np.int64) % width
-    py = ((0.5 - lat / math.pi) * height).astype(np.int64).clip(0, height - 1)
+    px = np.rint((lon / (2 * math.pi) + 0.5) * width).astype(np.int64) % width
+    py = np.rint((0.5 - lat / math.pi) * height).astype(np.int64).clip(0, height - 1)
     return equirect[py, px]
