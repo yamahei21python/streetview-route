@@ -311,7 +311,7 @@ export function renderAcquireCountdown() {
 export async function acquireViaGithub() {
   const plan = state.lastPlan;
   if (!plan) return;
-  if (!window.confirm("GitHub Actions で google_web 取得を実行する。規約リスクあり。")) {
+  if (!window.confirm("ストリートビューのパノラマ画像を取得します。")) {
     return;
   }
   el.acquire.disabled = true;
