@@ -12,6 +12,7 @@ import {
   postRun,
 } from "../lib/api.js";
 import { el } from "./dom.js";
+import { ACQUIRE_ENABLED } from "./env.js";
 import { state } from "./state.js";
 import { planRequestBody, currentDensityMode, waypointValues } from "./plan.js";
 import {
@@ -19,9 +20,6 @@ import {
   updatePlanAvailability,
   updateWidthSummary,
 } from "./render.js";
-
-// 画像取得は Pages Functions（R2 binding + server key）がある環境だけ。
-const ACQUIRE_ENABLED = /(^|\.)pages\.dev$/.test(window.location.hostname);
 
 let auditTimer = null;
 

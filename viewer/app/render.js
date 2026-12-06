@@ -1,5 +1,6 @@
 // 描画（DOM の生成・更新）。計算はしない。
 import { el } from "./dom.js";
+import { ACQUIRE_ENABLED } from "./env.js";
 import { state } from "./state.js";
 import { num, parsePlace } from "../lib/format.js";
 import {
