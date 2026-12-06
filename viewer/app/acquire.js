@@ -70,11 +70,10 @@ export async function loadRun(run, note) {
   el.acquireBox.hidden = false;
   renderAcquired();
   updateWidthSummary();
-  state.auditStarted = false;
   el.acquireStatus.textContent = "";
   if (state.auditStarted && auditWanted() && !state.audit) {
     pollAudit(state.run);
-  } else {
+  } else if (!state.auditStarted) {
     startAuditIfNeeded();
   }
 }

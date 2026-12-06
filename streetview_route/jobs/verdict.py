@@ -80,18 +80,34 @@ def judge_route(records: list[dict], vehicle: Vehicle, *, margin_m: float = DEFA
     for record in records:
         width = record.get("width") or {}
         overhead = record.get("overhead") or {}
+        # merged スキーマ（OSM有効時）はフラットなキーで保存される。
+        width_value = width.get("width_m")
+        if width_value is None:
+            width_value = record.get("image_width_m")
+        if width_value is None:
+            width_value = record.get("width_for_verdict_m")
+        if width_value is None:
+            width_value = record.get("width_m")
+        clearance = overhead.get("min_clearance_m")
+        if clearance is None:
+            clearance = record.get("overhead_clearance_m")
+        if clearance is None:
+            clearance = record.get("clearance_for_verdict_m")
+        wires = bool((overhead.get("wires") or {}).get("present")) or bool(
+            record.get("wires")
+        )
         result = judge_sample(
-            width.get("width_m", record.get("width_m")),
-            overhead.get("min_clearance_m", record.get("clearance_m")),
+            width_value,
+            clearance,
             vehicle=vehicle,
             margin_m=margin_m,
-            wires=bool((overhead.get("wires") or {}).get("present")),
+            wires=wires,
         )
         judged.append(
             {
                 "seq": record.get("seq_label", record.get("seq")),
                 **result,
-                "width_m": width.get("width_m", record.get("width_m")),
+                "width_m": width_value,
             }
         )
 

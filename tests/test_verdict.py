@@ -96,3 +96,11 @@ def test_route_caution_beats_unknown() -> None:
         TRUCK,
     )
     assert result["risk"] == "caution"
+
+
+def test_merged_schema_is_judged() -> None:
+    # OSM 有効時（merged）は width がフラットなキーになる。unknown にしない。
+    record = {"seq_label": "run:0", "image_width_m": 1.5, "wires": False}
+    result = judge_route([record], TRUCK)
+    assert result["risk"] == "blocked"
+    assert result["items"][0]["width_m"] == 1.5
