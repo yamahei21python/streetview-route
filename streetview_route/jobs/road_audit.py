@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Iterable, Sequence
 
+from streetview_route.jobs.road_risk import normalize_risk
 from streetview_route.providers.overpass import RoadWay, nearest_way, road_prior
 
 # 画像幅が OSM の概算からこれ以上ずれたら「要確認」にする。
@@ -74,9 +75,9 @@ def merge_sample(
     elif not trusted and osm is None:
         risk = "unknown"
     elif flags:
-        risk = "review"
+        risk = "caution"
     else:
-        risk = "ok"
+        risk = "pass"
 
     return {
         "seq": item.get("seq"),
@@ -143,6 +144,8 @@ def summarize(records: Sequence[dict]) -> dict:
         "narrowest_m": min(widths) if widths else None,
         "widest_m": max(widths) if widths else None,
         "review_seqs": [
-            record["seq"] for record in records if record["risk"] in ("review", "blocked")
+            record["seq"]
+            for record in records
+            if normalize_risk(record["risk"]) in ("caution", "blocked")
         ],
     }

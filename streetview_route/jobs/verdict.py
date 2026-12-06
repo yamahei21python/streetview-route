@@ -30,7 +30,7 @@ PRESETS: dict[str, Vehicle] = {
 
 # unknown は「測れていない」。pass と同じ扱いにすると「通行可」と誤表示するので
 # pass より上、caution より下に置く。
-RISK_ORDER = {"pass": 0, "unknown": 1, "caution": 2, "blocked": 3}
+from streetview_route.jobs.road_risk import RISK_ORDER  # noqa: E402
 
 
 def judge_sample(

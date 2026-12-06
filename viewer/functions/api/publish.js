@@ -1,4 +1,5 @@
 // 取得済み manifest を R2 に書き、latest を更新する（Basic Auth 内側）。
+import { VIEWER_RUN_RE } from "../_lib/github.js";
 export async function onRequestPost(context) {
   let body;
   try {
@@ -11,7 +12,7 @@ export async function onRequestPost(context) {
   }
   const run = body && body.run;
   const manifest = body && body.manifest;
-  if (typeof run !== "string" || !/^[A-Za-z0-9._-]+$/.test(run)) {
+  if (typeof run !== "string" || !VIEWER_RUN_RE.test(run)) {
     return new Response(JSON.stringify({ detail: "run が不正" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },

@@ -1,5 +1,6 @@
 // GitHub Actions からの成果物保存（X-Store-Token 必須。Basic Auth は middleware がバイパス）。
 import { json } from "../_lib/http.js";
+import { RUN_RE } from "../_lib/github.js";
 
 export async function onRequestPost(context) {
   const expected = context.env.STORE_TOKEN;
@@ -13,7 +14,7 @@ export async function onRequestPost(context) {
     return json({ detail: "JSON が不正" }, 400);
   }
   const run = body && body.run;
-  if (typeof run !== "string" || !/^gh-[A-Za-z0-9._-]+$/.test(run)) {
+  if (typeof run !== "string" || !RUN_RE.test(run)) {
     return json({ detail: "run が不正" }, 400);
   }
 

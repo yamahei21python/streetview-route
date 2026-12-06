@@ -76,7 +76,7 @@ def test_merge_flags_wide_image_and_uses_safe_width() -> None:
         "overhead": {"min_clearance_m": None, "wires": {"present": True}},
     }
     record = merge_sample(item, image, ways)
-    assert record["risk"] == "review"
+    assert record["risk"] == "caution"
     assert any("広い" in flag for flag in record["flags"])
     assert any("電線" in flag for flag in record["flags"])
     # 画像が信頼できるなら OSM 概算との小さい方（安全側）

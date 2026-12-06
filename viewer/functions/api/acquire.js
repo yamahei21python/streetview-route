@@ -3,6 +3,8 @@
 //
 // 画像条件（size/fov/pitch/return_error_code）は /api/plan が返す image_params を使う。
 // ここで固定値を再定義すると、計画・見積・cache と実画像の条件がずれる。
+import { VIEWER_RUN_RE } from "../_lib/github.js";
+
 const MAX_ITEMS = 20;
 const DEFAULT_IMAGE_PARAMS = {
   size: "640x640",
@@ -78,7 +80,7 @@ export async function onRequestPost(context) {
   }
   const run = body && body.run;
   const items = body && body.items;
-  if (typeof run !== "string" || !/^[A-Za-z0-9._-]+$/.test(run)) {
+  if (typeof run !== "string" || !VIEWER_RUN_RE.test(run)) {
     return badRequest("run が不正");
   }
   if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ITEMS) {

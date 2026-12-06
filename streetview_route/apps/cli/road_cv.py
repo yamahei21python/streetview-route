@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{str(record.get('image_width_m')):>6} "
                 f"{record['risk']:>8} {' / '.join(record['flags'])}"
             )
-        print(f"\nrisk {summary['risk_counts']} / review {summary['review_seqs']}")
+        print(f"\nrisk {summary['risk_counts']} / 要確認 {summary['review_seqs']}")
 
     print(f"\nwrote {Path(args.out) / 'road_cv.json'}")
     return 0
