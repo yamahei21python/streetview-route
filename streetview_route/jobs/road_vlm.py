@@ -9,6 +9,8 @@ import base64
 import copy
 import json
 import os
+import threading
+import time
 from typing import Any
 
 import httpx
@@ -18,6 +20,29 @@ from streetview_route.jobs.road_types import WidthResult
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"
 DEFAULT_TIMEOUT_S = 90.0
+LLM_MAX_RETRIES = 3
+
+# BAN 回避: 同時実行と最小間隔を明示的に制限する（プロセス内）。
+_llm_semaphore = threading.BoundedSemaphore(2)
+_interval_lock = threading.Lock()
+_last_call_at = 0.0
+_min_interval_s = 0.6
+
+
+def configure_rate_limit(*, concurrency: int = 2, min_interval_s: float = 0.6) -> None:
+    """監査の並列度に合わせて LLM のレート制限を設定する。"""
+    global _llm_semaphore, _min_interval_s
+    _llm_semaphore = threading.BoundedSemaphore(max(1, int(concurrency)))
+    _min_interval_s = max(0.0, float(min_interval_s))
+
+
+def _wait_turn() -> None:
+    global _last_call_at
+    with _interval_lock:
+        wait = _last_call_at + _min_interval_s - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_call_at = time.monotonic()
 
 # 車道幅の級（m）。路肩は含めない。
 CLASS_RANGE: dict[str, tuple[float, float]] = {
@@ -193,15 +218,27 @@ def ask_road(
         ],
         "questions": questions,
     }
-    try:
-        response = client.post(
-            GEMINI_URL,
-            headers={"x-goog-api-key": key, "content-type": "application/json"},
-            json=body,
-            timeout=timeout_s,
-        )
-    except httpx.HTTPError as exc:
-        raise VlmError(f"Gemini へ到達できず: {exc}") from exc
+    response = None
+    for attempt in range(LLM_MAX_RETRIES):
+        try:
+            with _llm_semaphore:
+                _wait_turn()
+                response = client.post(
+                    GEMINI_URL,
+                    headers={"x-goog-api-key": key, "content-type": "application/json"},
+                    json=body,
+                    timeout=timeout_s,
+                )
+        except httpx.HTTPError as exc:
+            if attempt + 1 >= LLM_MAX_RETRIES:
+                raise VlmError(f"Gemini へ到達できず: {exc}") from exc
+            time.sleep(2**attempt)
+            continue
+        if response.status_code != 429:
+            break
+        retry_after = float(response.headers.get("retry-after") or 0.0)
+        time.sleep(min(30.0, retry_after or float(2**attempt)))
+    assert response is not None
     if response.status_code != 200:
         raise VlmError(f"Gemini が HTTP {response.status_code}: {response.text[:160]}")
     try:

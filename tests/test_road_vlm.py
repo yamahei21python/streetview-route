@@ -154,3 +154,34 @@ def test_bias_scene_is_or_with_spread() -> None:
 
     assert bias_needed(1.1, spread_threshold=1.4, scene_bias=True)
     assert not bias_needed(1.1, spread_threshold=1.4, scene_bias=False)
+
+
+def test_ask_road_retries_on_429(monkeypatch) -> None:
+    import httpx
+
+    import streetview_route.jobs.road_vlm as vlm
+
+    calls = {"n": 0}
+
+    class FakeResponse:
+        def __init__(self, status, payload=None, headers=None):
+            self.status_code = status
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def post(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return FakeResponse(429, headers={"retry-after": "0"})
+            return FakeResponse(200, payload={"answers": _answers()})
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    vlm.configure_rate_limit(concurrency=1, min_interval_s=0.0)
+    result = vlm.ask_road(FakeClient(), b"image")
+    assert calls["n"] == 2
+    assert result["width_class"] == "5_5_8"

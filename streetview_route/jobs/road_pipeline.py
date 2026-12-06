@@ -34,6 +34,10 @@ class PipelineOptions:
     pano_zoom: int = 3
     pano_fov: float = 140.0
     osm_max_distance_m: float = 30.0
+    image_workers: int = 1  # スレッド並列は GIL で逆効果
+    llm_concurrency: int = 2
+    llm_min_interval_s: float = 0.0
+    tile_concurrency: int = 8
     use_pano: bool = False
 
 

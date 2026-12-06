@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import math
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,6 +27,13 @@ DEFAULT_WORKERS = 8
 TILE_TIMEOUT_S = 30.0
 JPEG_QUALITY = 92
 TILE_MAX_RETRIES = 2  # 失敗タイルの再試行回数（初回の他に最大 2 回）
+_tile_semaphore = threading.BoundedSemaphore(DEFAULT_WORKERS)
+
+
+def configure_tile_concurrency(concurrency: int) -> None:
+    """画像をまたいだタイル取得の総同時実行数を制限する（Google対策）。"""
+    global _tile_semaphore
+    _tile_semaphore = threading.BoundedSemaphore(max(1, int(concurrency)))
 
 
 def tile_grid(zoom: int) -> tuple[int, int]:
@@ -50,11 +58,12 @@ def _tile_is_blank(image: Image.Image) -> bool:
 def _fetch_tile_once(
     client: httpx.Client, pano_id: str, x: int, y: int, zoom: int
 ) -> Image.Image:
-    response = client.get(
-        _tile_url(pano_id, x, y, zoom),
-        headers={"User-Agent": USER_AGENT},
-        timeout=TILE_TIMEOUT_S,
-    )
+    with _tile_semaphore:
+        response = client.get(
+            _tile_url(pano_id, x, y, zoom),
+            headers={"User-Agent": USER_AGENT},
+            timeout=TILE_TIMEOUT_S,
+        )
     response.raise_for_status()
     image = Image.open(io.BytesIO(response.content)).convert("RGB")
     if image.size != (TILE_SIZE_PX, TILE_SIZE_PX):

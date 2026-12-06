@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-overlay", action="store_true")
     parser.add_argument("--no-lines", action="store_true", help="白線方式を使わない")
     parser.add_argument("--no-osm", action="store_true", help="Overpass を使わない")
+    parser.add_argument("--workers", type=int, default=None, help="画像の並列度")
     parser.add_argument("--no-vlm", action="store_true", help="Gemini 判定を使わない")
     parser.add_argument(
         "--narrow-bias",
@@ -87,6 +88,12 @@ def main(argv: list[str] | None = None) -> int:
                     args.pano_fov if args.pano_fov is not None else params.pano_fov
                 ),
                 osm_max_distance_m=params.osm_max_distance_m,
+                image_workers=(
+                    args.workers if args.workers is not None else params.image_workers
+                ),
+                llm_concurrency=params.llm_concurrency,
+                llm_min_interval_s=params.llm_min_interval_s,
+                tile_concurrency=params.tile_concurrency,
                 use_pano=args.pano,
             ),
             vlm_client=vlm_client,

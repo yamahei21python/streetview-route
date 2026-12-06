@@ -9,6 +9,12 @@ road:
   pano_zoom: 3
   pano_fov: 140
   osm_max_distance_m: 30
+  # 画像のスレッド並列は GIL で逆効果（実測 w1=32s, w3=59s）。1 のまま。
+  # スループットは GHA のシャードで稼ぐ。LLM は同時2まで。
+  image_workers: 1
+  llm_concurrency: 2
+  llm_min_interval_s: 0.0
+  tile_concurrency: 8
 
 route:
   # fixed: 等間隔で点を置いて最寄り pano / pano: pano 実位置を辿って間隔 D で採用

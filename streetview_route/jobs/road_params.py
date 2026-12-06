@@ -20,6 +20,10 @@ class RoadParams:
     pano_zoom: int = 3
     pano_fov: float = 140.0
     osm_max_distance_m: float = 30.0
+    image_workers: int = 1  # スレッド並列は GIL で逆効果（実測 2倍遅い）
+    llm_concurrency: int = 2
+    llm_min_interval_s: float = 0.0
+    tile_concurrency: int = 8
 
 
 DEFAULTS = RoadParams()
@@ -61,6 +65,18 @@ def from_config(config: dict | None) -> RoadParams:
         pano_fov=_number(section.get("pano_fov"), DEFAULTS.pano_fov, minimum=10.0),
         osm_max_distance_m=_number(
             section.get("osm_max_distance_m"), DEFAULTS.osm_max_distance_m, minimum=1.0
+        ),
+        image_workers=int(
+            _number(section.get("image_workers"), DEFAULTS.image_workers, minimum=1.0)
+        ),
+        llm_concurrency=int(
+            _number(section.get("llm_concurrency"), DEFAULTS.llm_concurrency, minimum=1.0)
+        ),
+        llm_min_interval_s=_number(
+            section.get("llm_min_interval_s"), DEFAULTS.llm_min_interval_s, minimum=0.0
+        ),
+        tile_concurrency=int(
+            _number(section.get("tile_concurrency"), DEFAULTS.tile_concurrency, minimum=1.0)
         ),
     )
 

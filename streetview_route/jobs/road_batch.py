@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -20,6 +22,7 @@ from streetview_route.jobs.road_audit import merge_all, summarize
 from streetview_route.jobs.road_cv import Camera
 from streetview_route.jobs.road_overlay import render_overlay
 from streetview_route.jobs.road_pipeline import PipelineOptions, analyze_item
+from streetview_route.providers import pano_tiles
 from streetview_route.providers.overpass import RoadWay, fetch_ways, route_bbox
 
 Progress = Callable[[dict], None]
@@ -104,26 +107,44 @@ def run_batch(
         items = items[:limit]
     pano_cache = out_dir / "panos"
 
+    # レート制限（BAN 回避）。画像並列の前に全体の上限を決める。
+    road_vlm.configure_rate_limit(
+        concurrency=options.llm_concurrency,
+        min_interval_s=options.llm_min_interval_s,
+    )
+    pano_tiles.configure_tile_concurrency(options.tile_concurrency)
+
     cam: Camera | None = None
-    records: list[dict] = []
     for item in items:
+        probe = image_path(images_dir, item)
+        if not probe.is_file():
+            continue
+        try:
+            with Image.open(probe) as image:
+                first = np.asarray(image.convert("RGB"))
+        except (UnidentifiedImageError, OSError):
+            continue
+        cam = Camera(
+            width=first.shape[1],
+            height=first.shape[0],
+            fov_deg=options.fov_deg,
+            camera_height_m=options.camera_height_m,
+        )
+        break
+
+    report_lock = threading.Lock()
+
+    def process(item: dict) -> dict:
         path = image_path(images_dir, item)
         if not path.is_file():
-            records.append({"seq": item.get("seq"), "error": f"missing {path}"})
-            continue
+            return {"seq": item.get("seq"), "error": f"missing {path}"}
         try:
             with Image.open(path) as image:
                 rgb = np.asarray(image.convert("RGB"))
         except (UnidentifiedImageError, OSError):
-            records.append({"seq": item.get("seq"), "error": "画像を読めない"})
-            continue
+            return {"seq": item.get("seq"), "error": "画像を読めない"}
         if cam is None:
-            cam = Camera(
-                width=rgb.shape[1],
-                height=rgb.shape[0],
-                fov_deg=options.fov_deg,
-                camera_height_m=options.camera_height_m,
-            )
+            return {"seq": item.get("seq"), "error": "カメラ寸法を決められない"}
         record = analyze_item(
             cam,
             rgb,
@@ -142,9 +163,17 @@ def run_batch(
             render_overlay(rgb, cam, record).save(out_dir / f"{seq:04d}.overlay.jpg")
             Image.fromarray(bev.rgb).save(out_dir / f"{seq:04d}.bev.png")
         if on_item is not None:
-            on_item(_row(record))
+            with report_lock:
+                on_item(_row(record))
         record.pop("_geometry_width", None)
-        records.append(record)
+        return record
+
+    workers = max(1, int(options.image_workers))
+    if workers > 1 and len(items) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            records = list(pool.map(process, items))
+    else:
+        records = [process(item) for item in items]
 
     merged = None
     summary = None
