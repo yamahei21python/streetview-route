@@ -22,6 +22,68 @@ import {
 } from "./render.js";
 
 let auditTimer = null;
+let cancelling = false;
+let pendingCancel = false;
+let cancelTimer = null;
+let cancelSending = false;
+
+function stopCancelTimer() {
+  if (cancelTimer) {
+    clearInterval(cancelTimer);
+    cancelTimer = null;
+  }
+}
+
+function showCancel(on) {
+  if (!on) {
+    cancelling = false;
+    pendingCancel = false;
+    stopCancelTimer();
+  }
+  el.acquireGh.hidden = Boolean(on);
+  el.acquireCancel.hidden = !on;
+  el.acquireCancel.disabled = false;
+}
+
+async function sendCancel() {
+  if (!state.run) return false;
+  try {
+    const res = await postCancel(state.run);
+    return Boolean(res && Array.isArray(res.cancelled) && res.cancelled.length);
+  } catch (_err) {
+    return false;
+  }
+}
+
+// run_id が GitHub 側に現れるまで時間差がある。cancelled が返るまで数秒おきに再送する。
+function beginCancelRetries() {
+  stopCancelTimer();
+  let attempts = 0;
+  const tick = async function () {
+    if (!state.busy || cancelSending) {
+      if (!state.busy) stopCancelTimer();
+      return;
+    }
+    cancelSending = true;
+    const ok = await sendCancel();
+    cancelSending = false;
+    if (ok || !state.busy) {
+      stopCancelTimer();
+      if (ok) el.acquireStatus.textContent = "中止を受け付けました（停止待ち）";
+      return;
+    }
+    attempts += 1;
+    if (attempts >= 20) {
+      stopCancelTimer();
+      cancelling = false;
+      el.acquireCancel.disabled = false;
+      el.acquireStatus.textContent =
+        "中止要求が通りませんでした（GitHub 側で実行中でない可能性）";
+    }
+  };
+  tick();
+  cancelTimer = setInterval(tick, 3000);
+}
 
 export function newRunId() {
   const stamp = new Date()
@@ -300,7 +362,7 @@ export async function downloadZip() {
 }
 
 export function renderAcquireCountdown() {
-  if (!state.ghStartedAt) return;
+  if (!state.ghStartedAt || cancelling) return;
   const elapsed = Math.max(0, (Date.now() - state.ghStartedAt) / 1000);
   const remaining = Math.max(0, state.ghEstimateSec - elapsed);
   const timing =
@@ -314,11 +376,13 @@ export async function acquireViaGithub() {
   if (!window.confirm("ストリートビューのパノラマ画像を取得します。")) {
     return;
   }
+  cancelling = false;
+  pendingCancel = false;
   el.acquire.disabled = true;
   el.acquireGh.disabled = true;
   state.busy = true;
   updatePlanAvailability();
-  el.acquireCancel.hidden = false;
+  showCancel(true);
   el.acquireStatus.textContent = "GitHub Actions を起動中…";
 
   const okCount = (plan.samples || []).filter(function (s) {
@@ -351,12 +415,17 @@ export async function acquireViaGithub() {
     el.acquire.disabled = false;
     el.acquireGh.disabled = false;
     state.busy = false;
-    el.acquireCancel.hidden = true;
+    showCancel(false);
     updatePlanAvailability();
     return;
   }
 
   state.run = start.run_id;
+  if (pendingCancel) {
+    // 起動応答を待つ間に中止が押された。run_id が決まった時点で送る。
+    pendingCancel = false;
+    beginCancelRetries();
+  }
   state.auditStarted = Boolean(start.audit_started);
   state.acquired = [];
   state.ghStartedAt = Date.now();
@@ -395,7 +464,7 @@ export async function acquireViaGithub() {
         el.acquire.disabled = false;
         el.acquireGh.disabled = false;
         state.busy = false;
-        el.acquireCancel.hidden = true;
+        showCancel(false);
         updatePlanAvailability();
         return;
       }
@@ -407,7 +476,7 @@ export async function acquireViaGithub() {
       el.acquire.disabled = false;
       el.acquireGh.disabled = false;
       state.busy = false;
-      el.acquireCancel.hidden = true;
+      showCancel(false);
       updatePlanAvailability();
       return;
     }
@@ -417,24 +486,20 @@ export async function acquireViaGithub() {
   el.acquire.disabled = false;
   el.acquireGh.disabled = false;
   state.busy = false;
-  el.acquireCancel.hidden = true;
+  showCancel(false);
   updatePlanAvailability();
 }
 
-export async function cancelAcquire() {
-  if (!state.run) return;
+export function cancelAcquire() {
+  if (!state.busy && !state.run) return;
+  cancelling = true;
+  pendingCancel = true;
   el.acquireCancel.disabled = true;
   el.acquireStatus.textContent = "中止しています…";
-  try {
-    await postCancel(state.run);
-    // queued 中はキャンセルが無視されることがある。開始後に一度だけ再送する。
-    setTimeout(function () {
-      if (!state.busy) return;
-      postCancel(state.run).catch(function () {});
-    }, 8000);
-  } catch (err) {
-    el.acquireStatus.textContent = "中止できません: " + String(err.message || err);
-  } finally {
-    el.acquireCancel.disabled = false;
+  if (!state.run) {
+    // まだ起動応答が返っていない。run_id が決まったら acquireViaGithub 側で送る。
+    return;
   }
+  pendingCancel = false;
+  beginCancelRetries();
 }
