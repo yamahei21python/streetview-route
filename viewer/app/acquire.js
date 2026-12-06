@@ -38,6 +38,7 @@ function showCancel(on) {
   if (!on) {
     cancelling = false;
     pendingCancel = false;
+    cancelSending = false;
     stopCancelTimer();
   }
   el.acquireGh.hidden = Boolean(on);
@@ -50,7 +51,8 @@ async function sendCancel() {
   try {
     const res = await postCancel(state.run);
     return Boolean(res && Array.isArray(res.cancelled) && res.cancelled.length);
-  } catch (_err) {
+  } catch (err) {
+    console.error("cancel request failed:", err);
     return false;
   }
 }
@@ -491,7 +493,7 @@ export async function acquireViaGithub() {
 }
 
 export function cancelAcquire() {
-  if (!state.busy && !state.run) return;
+  if ((!state.busy && !state.run) || cancelling || pendingCancel) return;
   cancelling = true;
   pendingCancel = true;
   el.acquireCancel.disabled = true;
