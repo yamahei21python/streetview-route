@@ -6,6 +6,7 @@ heading 決定は `streetview_route.jobs.heading` に分離。失敗は fragment
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -86,6 +87,22 @@ def route_from_payload(payload: dict) -> RouteGeometry:
     )
 
 
+def thumb_b64(content: bytes, *, size: int = 320, quality: int = 70) -> str | None:
+    """一覧用サムネイル。Pillow が無い・デコード不可なら None（原寸で表示）。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        image = Image.open(io.BytesIO(content)).convert("RGB")
+    except Exception:  # noqa: BLE001 - 壊れた画像はサムネイル無しで進む
+        return None
+    image.thumbnail((size, size))
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=quality, optimize=True)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
 def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, item: dict) -> dict:
     payload = {
         "run": run_id,
@@ -93,6 +110,8 @@ def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, i
         "seq": item["seq"],
         "b64": item["b64"],
     }
+    if item.get("thumb_b64"):
+        payload["thumb_b64"] = item["thumb_b64"]
     response = client.post(
         store_url,
         json=payload,
@@ -266,6 +285,8 @@ def main() -> int:
             "bytes": 0,
             "status": "failed",
             "error": None,
+            "thumb_key": None,
+            "thumb_url": None,
         }
         try:
             response = httpx.get(
@@ -315,6 +336,7 @@ def main() -> int:
                     f" scores={reaim.get('scored')}",
                     flush=True,
                 )
+        thumb = thumb_b64(body)
         try:
             with httpx.Client() as store_client:
                 stored = store_image(
@@ -322,7 +344,11 @@ def main() -> int:
                     store_url,
                     store_token,
                     run_id,
-                    {"seq": item.index, "b64": base64.b64encode(body).decode("ascii")},
+                    {
+                        "seq": item.index,
+                        "b64": base64.b64encode(body).decode("ascii"),
+                        "thumb_b64": thumb,
+                    },
                 )
         except (httpx.HTTPError, KeyError) as exc:
             row["error"] = f"R2 保存に失敗: {type(exc).__name__}: {exc}"
@@ -332,6 +358,8 @@ def main() -> int:
             status="saved",
             r2_key=stored["r2_key"],
             r2_url=stored["r2_url"],
+            thumb_key=stored.get("thumb_key"),
+            thumb_url=stored.get("thumb_url"),
         )
         return row
 

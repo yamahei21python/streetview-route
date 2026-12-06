@@ -107,8 +107,10 @@ export async function loadAudit(run) {
 }
 
 export async function loadRun(run, note) {
-  const manifest = await getManifest(run);
   state.run = run;
+  // 道幅の取得を待たずに画像を出す（体感を優先）。
+  const auditPromise = loadAudit(run);
+  const manifest = await getManifest(run);
   state.acquired = (manifest.items || [])
     .filter(function (item) {
       return item.status === "saved" && item.r2_key;
@@ -119,20 +121,24 @@ export async function loadRun(run, note) {
         bytes: item.bytes,
         r2_key: item.r2_key,
         r2_url: item.r2_url,
+        thumb_url: item.thumb_url || null,
         pano_id: item.pano_id,
         heading_deg: item.heading_deg,
         lat: item.lat,
         lng: item.lng,
       };
     });
-  state.audit = await loadAudit(run);
   const manifestTotal = (manifest.items || []).length;
   state.acquireComplete =
     state.acquired.length > 0 && state.acquired.length === manifestTotal;
   el.acquireBox.hidden = false;
   renderAcquired();
-  updateWidthSummary();
   el.acquireStatus.textContent = "";
+  state.audit = await auditPromise;
+  if (state.audit) {
+    renderAcquired();
+    updateWidthSummary();
+  }
   if (state.auditStarted && auditWanted() && !state.audit) {
     pollAudit(state.run);
   } else if (!state.auditStarted) {

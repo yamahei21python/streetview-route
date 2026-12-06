@@ -31,17 +31,36 @@ export async function onRequestPost(context) {
     } catch (_err) {
       return json({ detail: "b64 が不正" }, 400);
     }
-    const key = `runs/${run}/images/${String(seq).padStart(4, "0")}.jpg`;
+    const name = String(seq).padStart(4, "0") + ".jpg";
+    const key = `runs/${run}/images/${name}`;
     await context.env.BUCKET.put(key, bytes, {
       httpMetadata: { contentType: "image/jpeg" },
     });
-    return json({
+    const saved = {
       seq: seq,
       status: "saved",
       bytes: bytes.byteLength,
       r2_key: key,
       r2_url: "/r2/" + key,
-    });
+    };
+    // 一覧用の小さい画像（任意）。無ければ view は原寸を使う。
+    if (typeof body.thumb_b64 === "string" && body.thumb_b64) {
+      let thumb;
+      try {
+        const binary = atob(body.thumb_b64);
+        thumb = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) thumb[i] = binary.charCodeAt(i);
+      } catch (_err) {
+        return json({ detail: "thumb_b64 が不正" }, 400);
+      }
+      const thumbKey = `runs/${run}/thumbs/${name}`;
+      await context.env.BUCKET.put(thumbKey, thumb, {
+        httpMetadata: { contentType: "image/jpeg" },
+      });
+      saved.thumb_key = thumbKey;
+      saved.thumb_url = "/r2/" + thumbKey;
+    }
+    return json(saved);
   }
 
   if (body.kind === "manifest" && body.manifest && typeof body.manifest === "object") {

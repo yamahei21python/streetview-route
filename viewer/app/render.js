@@ -172,9 +172,12 @@ export function renderAcquired() {
     const card = document.createElement("div");
     card.className = "acquire-card";
     const img = document.createElement("img");
-    img.src = "/r2/" + item.r2_key;
+    // サムネイルがあれば小さい画像を先に出す（原寸は DL リンクから）。
+    img.src = item.thumb_url || "/r2/" + item.r2_key;
     img.alt = "seq=" + item.seq;
     img.loading = "lazy";
+    img.decoding = "async";
+    if (item.seq < 6) img.setAttribute("fetchpriority", "high");
     card.appendChild(img);
     const name = String(item.seq).padStart(4, "0") + ".jpg";
     const link = document.createElement("a");
