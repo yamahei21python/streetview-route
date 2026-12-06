@@ -7,6 +7,32 @@
 <link rel="stylesheet" href="./vendor/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <link rel="stylesheet" href="./style.css">
+<!-- 依存の深さで直列にならないよう、import 先を先に取りに行く -->
+<link rel="modulepreload" href="./app/state.js">
+<link rel="modulepreload" href="./app/dom.js">
+<link rel="modulepreload" href="./app/env.js">
+<link rel="modulepreload" href="./app/render.js">
+<link rel="modulepreload" href="./app/map.js">
+<link rel="modulepreload" href="./app/plan.js">
+<link rel="modulepreload" href="./app/acquire.js">
+<link rel="modulepreload" href="./lib/format.js">
+<link rel="modulepreload" href="./lib/audit.js">
+<link rel="modulepreload" href="./lib/api.js">
+<link rel="modulepreload" href="./lib/publish.js">
+<script>
+  // ?run= の一覧は manifest が最初の fetch。module 群の読込を待たずに取りに行く。
+  (function () {
+    var run = new URLSearchParams(location.search).get("run");
+    if (!run) return;
+    var href = "/r2/runs/" + encodeURIComponent(run) + "/manifest.json";
+    var link = document.createElement("link");
+    link.rel = "preload";
+    link.as = "fetch";
+    link.crossOrigin = "anonymous";
+    link.href = href;
+    document.head.appendChild(link);
+  })();
+</script>
 </head>
 <body>
 <header>
