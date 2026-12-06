@@ -112,3 +112,37 @@ def test_model_width_recovers_road() -> None:
     result = _model_width(bev, bev.xs, rows, x_limit_m=9.0)
     assert result["width_m"] is not None
     assert result["width_m"] == pytest.approx(6.0, abs=0.6)
+
+
+def test_aggregate_width_median_lines_mask() -> None:
+    from streetview_route.jobs.road_cv import _aggregate_width
+
+    available = [
+        ("surface", {"width_m": 5.0, "mad_m": 0.1, "confidence": 0.8, "rows": 2}),
+        ("model", {"width_m": 7.0, "mad_m": 0.1, "confidence": 0.8, "rows": 2}),
+        ("edge_lines", {"width_m": 9.0, "mad_m": 0.1, "confidence": 0.8, "rows": 2}),
+    ]
+    assert _aggregate_width(available)["width_m"] == 7.0
+    assert _aggregate_width(available, prefer="lines")["width_m"] == 9.0
+    assert _aggregate_width(available, prefer="mask")["width_m"] == 6.0  # model/surface の中央値
+    # 代表方式は選択方式に一致する
+    assert _aggregate_width(available)["method"] == "model"
+    assert _aggregate_width(available, prefer="lines")["method"] == "edge_lines"
+
+
+def test_aggregate_width_returns_current_keys() -> None:
+    from streetview_route.jobs.road_cv import _aggregate_width
+
+    available = [
+        ("model", {"width_m": 6.0, "mad_m": 0.2, "confidence": 0.9, "rows": 3}),
+    ]
+    assert set(_aggregate_width(available)) == {
+        "width_m",
+        "uncertainty_m",
+        "width_class",
+        "mad_m",
+        "rows",
+        "confidence",
+        "method",
+        "spread_m",
+    }

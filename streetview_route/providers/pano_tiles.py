@@ -25,6 +25,7 @@ MAX_ZOOM = 5
 DEFAULT_WORKERS = 8
 TILE_TIMEOUT_S = 30.0
 JPEG_QUALITY = 92
+TILE_MAX_RETRIES = 2  # 失敗タイルの再試行回数（初回の他に最大 2 回）
 
 
 def tile_grid(zoom: int) -> tuple[int, int]:
@@ -41,7 +42,14 @@ def _tile_url(pano_id: str, x: int, y: int, zoom: int) -> str:
     )
 
 
-def _fetch_tile(client: httpx.Client, pano_id: str, x: int, y: int, zoom: int) -> Image.Image:
+def _tile_is_blank(image: Image.Image) -> bool:
+    """欠損タイルは一様な黒。黒埋めタイルを成功として扱わない。"""
+    return int(np.asarray(image).max()) == 0
+
+
+def _fetch_tile_once(
+    client: httpx.Client, pano_id: str, x: int, y: int, zoom: int
+) -> Image.Image:
     response = client.get(
         _tile_url(pano_id, x, y, zoom),
         headers={"User-Agent": USER_AGENT},
@@ -51,7 +59,21 @@ def _fetch_tile(client: httpx.Client, pano_id: str, x: int, y: int, zoom: int) -
     image = Image.open(io.BytesIO(response.content)).convert("RGB")
     if image.size != (TILE_SIZE_PX, TILE_SIZE_PX):
         raise ValueError(f"tile {x},{y} zoom={zoom} のサイズが不正: {image.size}")
+    if _tile_is_blank(image):
+        raise ValueError(f"tile {x},{y} zoom={zoom} が欠損（一様な黒）")
     return image
+
+
+def _fetch_tile(client: httpx.Client, pano_id: str, x: int, y: int, zoom: int) -> Image.Image:
+    """1 タイルを取得。失敗（通信・サイズ不正・黒タイル）は最大 2 回再試行。"""
+    last: Exception | None = None
+    for _ in range(TILE_MAX_RETRIES + 1):
+        try:
+            return _fetch_tile_once(client, pano_id, x, y, zoom)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            last = exc
+    assert last is not None  # ループは必ず 1 回以上走る
+    raise last
 
 
 def fetch_equirect(
@@ -66,18 +88,24 @@ def fetch_equirect(
 
     1枚でもタイル取得/サイズ検証に失敗したら例外。部分成功の欠損タイルを
     黒埋めで混ぜると幅測定が静かに壊れるため、欠損は許さない。
+    失敗タイルは最大 2 回再試行し、一様な黒（欠損）も失敗として扱う。
+    寸法が期待値と違うキャッシュは無視して再取得する。
     httpx.Client はスレッド安全ではないが、読取専用GETを短命プールで並列化。
     キャッシュは完全な canvas を作ってから1回だけ保存する。
     """
     columns, rows = tile_grid(zoom)
+    expected_size = (columns * TILE_SIZE_PX, rows * TILE_SIZE_PX)
     if cache_dir is not None:
         cache = cache_dir / f"{pano_id}_z{zoom}.jpg"
         if cache.is_file():
-            return np.asarray(Image.open(cache).convert("RGB"))
+            cached = Image.open(cache).convert("RGB")
+            if cached.size == expected_size:
+                return np.asarray(cached)
+            # 寸法不一致（別 zoom の混入・破損）は無視して再取得する。
     else:
         cache = None
 
-    canvas = Image.new("RGB", (columns * TILE_SIZE_PX, rows * TILE_SIZE_PX))
+    canvas = Image.new("RGB", expected_size)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             (x, y): pool.submit(_fetch_tile, client, pano_id, x, y, zoom)

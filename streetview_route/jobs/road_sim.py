@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from streetview_route.domain.types import Point
-from streetview_route.jobs.road_cv import Camera
+from streetview_route.jobs.bev_geometry import Camera, runs
 
 VEHICLE_LABELS = ("car", "truck", "bus", "train", "motorcycle", "bicycle")
 
@@ -47,22 +47,6 @@ def warp_mask(cam: Camera, mask: np.ndarray, *, res_m: float = RES_M, x_limit_m:
     return BevMask(mask=out, xs=xs, zs=zs)
 
 
-def _runs(row: np.ndarray) -> list[tuple[int, int]]:
-    index = np.where(row)[0]
-    if index.size == 0:
-        return []
-    runs: list[tuple[int, int]] = []
-    start = prev = int(index[0])
-    for value in index[1:]:
-        value = int(value)
-        if value != prev + 1:
-            runs.append((start, prev))
-            start = value
-        prev = value
-    runs.append((start, prev))
-    return runs
-
-
 def measure_bev(
     road: BevMask,
     vehicle: BevMask | None,
@@ -84,7 +68,7 @@ def measure_bev(
         if not line[center]:
             continue
         run = next(
-            ((a, b) for a, b in _runs(line) if a <= center <= b),
+            ((a, b) for a, b in runs(line, max_gap=0) if a <= center <= b),
             None,
         )
         if run is None:

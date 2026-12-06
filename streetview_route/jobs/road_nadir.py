@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from streetview_route.jobs.pano_view import render
-from streetview_route.jobs.road_cv import _expand_row
+from streetview_route.jobs.bev_geometry import expand_row
 from streetview_route.providers.pano_tiles import fov_px
 
 ROAD_MODEL_HALF_PX = 20
@@ -58,7 +58,7 @@ def _boundaries(
     row_start = int(size * ROW_RANGE_START_RATIO)
     row_end = int(size * ROW_RANGE_END_RATIO)
     for row in range(row_start, row_end):
-        span = _expand_row(
+        span = expand_row(
             image[row], model, threshold=COLOR_DISTANCE_MAX, bridge_px=bridge_px
         )
         if span is None:

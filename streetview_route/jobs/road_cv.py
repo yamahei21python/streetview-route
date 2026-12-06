@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from streetview_route.jobs import bev_geometry as bev
+
 # 画素→地面の逆射影で、地平線に近すぎる行は誤差が爆発する。
 MIN_GROUND_DV_PX = 8.0
 
@@ -26,35 +28,23 @@ MIN_GROUND_DV_PX = 8.0
 ROAD_LOCAL_STD_MAX = 14.0
 EDGE_GRADIENT_MIN = 18.0
 OVERHEAD_EDGE_GRADIENT_MIN = 30.0
-MODEL_COLOR_DISTANCE_MAX = 26.0
 PAINT_TOP_HAT_MIN = 0.10
 PAINT_BRIGHTNESS_MIN = 0.45
 OVERHEAD_MAX_HEIGHT_RATIO = 0.45
 WIRE_DARK_CONTRAST_MIN = 18.0
 WIRE_MIN_RUN_PX = 26
-MODEL_BRIDGE_PX = 8
 
-
-@dataclass(frozen=True)
-class Camera:
-    """透視投影カメラ。pitch=0 前提。"""
-
-    width: int = 640
-    height: int = 640
-    fov_deg: float = 90.0
-    camera_height_m: float = 2.5
-
-    @property
-    def f(self) -> float:
-        return (self.width / 2.0) / math.tan(math.radians(self.fov_deg) / 2.0)
-
-    @property
-    def cx(self) -> float:
-        return (self.width - 1) / 2.0
-
-    @property
-    def cy(self) -> float:
-        return (self.height - 1) / 2.0
+# 幾何・窓処理・色モデル距離は bev_geometry に集約（重複排除）。
+# 別名は後方互換のため road_cv にも残す（既存 import/テスト非破壊）。
+MODEL_COLOR_DISTANCE_MAX = bev.MODEL_COLOR_DISTANCE_MAX
+MODEL_BRIDGE_PX = bev.MODEL_BRIDGE_PX
+Camera = bev.Camera
+_expand_row = bev.expand_row
+_runs = bev.runs
+_max1d = bev.max1d
+_max1d_vec = bev.max1d_vec
+_min1d = bev.min1d
+local_std = bev.local_std
 
 
 @dataclass
@@ -143,36 +133,7 @@ def color_grad(rgb: np.ndarray, axis: int) -> np.ndarray:
     return np.pad(diff, ((0, 1), (0, 0)), mode="edge")
 
 
-def _max1d(values: np.ndarray, radius: int = 1) -> np.ndarray:
-    """窓内最大。平均だと 1px 幅の路端が薄まって消える。"""
-    if radius <= 0 or values.size == 0:
-        return values.astype(np.float32)
-    padded = np.pad(values.astype(np.float32), radius, mode="edge")
-    stacked = np.stack(
-        [padded[offset : offset + values.size] for offset in range(2 * radius + 1)]
-    )
-    return stacked.max(axis=0)
-
-
-def _max1d_vec(values: np.ndarray, radius: int = 1) -> np.ndarray:
-    """_max1d を行方向に一括適用。"""
-    if radius <= 0 or values.size == 0:
-        return values.astype(np.float32)
-    padded = np.pad(values.astype(np.float32), ((0, 0), (radius, radius)), mode="edge")
-    stacked = np.stack(
-        [padded[:, offset : offset + values.shape[1]] for offset in range(2 * radius + 1)]
-    )
-    return stacked.max(axis=0)
-
-
 # ---------------------------------------------------------------- 幅
-
-
-def local_std(gray: np.ndarray, radius: int = 2) -> np.ndarray:
-    """局所標準偏差。道路面は滑らか、壁・植生はざらつく。"""
-    pad = np.pad(gray.astype(np.float32), radius, mode="edge")
-    window = np.lib.stride_tricks.sliding_window_view(pad, (2 * radius + 1,) * 2)
-    return window.std(axis=(-1, -2))
 
 
 def road_like(rgb: np.ndarray) -> np.ndarray:
@@ -189,16 +150,6 @@ def road_like(rgb: np.ndarray) -> np.ndarray:
     not_yellow = (np.minimum(f[..., 0], f[..., 1]) - f[..., 2]) < 0.12
     bright = f.max(axis=-1) > 0.12
     return smooth & green_dominant & not_yellow & bright
-
-
-def _min1d(values: np.ndarray, size: int = 9) -> np.ndarray:
-    """横方向の最小値。白線のような細い明部を取り出す（top-hat）ために使う。"""
-    pad = size // 2
-    padded = np.pad(values.astype(np.float32), ((0, 0), (pad, pad)), mode="edge")
-    stacked = np.stack(
-        [padded[:, offset : offset + values.shape[1]] for offset in range(size)]
-    )
-    return stacked.min(axis=0)
 
 
 def paint_mask(rgb: np.ndarray) -> np.ndarray:
@@ -386,51 +337,6 @@ def _seed_model(bev: Bev, *, z0: float = 7.0, half_m: float = 0.8) -> np.ndarray
     return np.median(patch, axis=0)
 
 
-def _expand_row(
-    row: np.ndarray,
-    model: np.ndarray,
-    *,
-    threshold: float = MODEL_COLOR_DISTANCE_MAX,
-    bridge_px: int = MODEL_BRIDGE_PX,
-) -> tuple[int, int] | None:
-    """シード色に近い区間を左右へ伸ばす。細い線（白線）だけ橋渡しする。"""
-    length = len(row)
-    center = length // 2
-    colors = row.astype(np.float32)
-    distance = np.abs(colors - model).max(axis=1)
-    close = distance < threshold
-    if not close[center]:
-        near = np.where(close[max(0, center - 6) : center + 7])[0]
-        if near.size == 0:
-            return None
-        center = max(0, center - 6) + int(near[near.size // 2])
-
-    def _walk(direction: int) -> int:
-        index = center
-        while True:
-            limit = (
-                min(length, index + bridge_px + 1)
-                if direction > 0
-                else index - bridge_px
-            )
-            window = (
-                range(index + 1, limit)
-                if direction > 0
-                else range(index - 1, max(-1, limit), -1)
-            )
-            jumped = False
-            for nxt in window:
-                if close[nxt]:
-                    index = nxt
-                    jumped = True
-                    break
-            if not jumped:
-                return index
-    left = _walk(-1)
-    right = _walk(1)
-    return left, right
-
-
 def _model_width(
     bev: Bev,
     xs: np.ndarray,
@@ -548,6 +454,48 @@ def _surface_width(
     }
 
 
+def _aggregate_width(available: list[tuple[str, dict]], prefer: str = "median") -> dict:
+    """方式別の測定を合議し代表幅・不確かさを決める。
+
+    available は (方式名, width_m が非 None の結果) の並び。prefer で
+    "lines"/"mask" を優先。戻り値は estimate_width の代表系キー（現行互換）。
+    """
+    numbers = sorted(float(item["width_m"]) for _name, item in available)
+    by_name = {name: item for name, item in available}
+    if prefer == "lines" and "edge_lines" in by_name:
+        selected = by_name["edge_lines"]
+    elif prefer == "mask":
+        mask_widths = [
+            float(by_name[name]["width_m"])
+            for name in ("model", "surface")
+            if name in by_name
+        ]
+        selected = {"width_m": float(np.median(mask_widths))} if mask_widths else None
+    else:
+        selected = None
+    width_m = float(selected["width_m"]) if selected else float(np.median(numbers))
+    spread = float(numbers[-1] - numbers[0])
+    agreement = max(0.0, 1.0 - min(1.0, spread / max(1.0, width_m)))
+    nearest_name, nearest = (
+        next((pair for pair in available if pair[1] is selected), None)
+        or min(available, key=lambda pair: abs(float(pair[1]["width_m"]) - width_m))
+    )
+    confidence = float(nearest["confidence"]) * (0.5 + 0.5 * agreement)
+    mad = float(nearest.get("mad_m") or 0.0)
+    # カメラ高さ h の仮定（≈15%）が最大の系統誤差。手法間の食い違いも足す。
+    uncertainty = max(mad, 0.15 * width_m) + spread / 2.0
+    return {
+        "width_m": round(width_m, 2),
+        "uncertainty_m": round(uncertainty, 2),
+        "width_class": width_class(width_m),
+        "mad_m": round(mad, 2),
+        "rows": nearest.get("rows"),
+        "confidence": round(max(0.0, min(1.0, confidence)), 2),
+        "method": nearest_name,
+        "spread_m": round(spread, 2),
+    }
+
+
 def estimate_width(
     bev: Bev,
     *,
@@ -607,41 +555,8 @@ def estimate_width(
             "note": "路端を両側で検出できず",
         }
 
-    numbers = sorted(float(item["width_m"]) for _name, item in available)
-    by_name = {name: item for name, item in available}
-    if prefer == "lines" and "edge_lines" in by_name:
-        selected = by_name["edge_lines"]
-    elif prefer == "mask":
-        mask_widths = [
-            float(by_name[name]["width_m"])
-            for name in ("model", "surface")
-            if name in by_name
-        ]
-        selected = (
-            {"width_m": float(np.median(mask_widths))} if mask_widths else None
-        )
-    else:
-        selected = None
-    width_m = float(selected["width_m"]) if selected else float(np.median(numbers))
-    spread = float(numbers[-1] - numbers[0])
-    agreement = max(0.0, 1.0 - min(1.0, spread / max(1.0, width_m)))
-    nearest_name, nearest = (
-        next((pair for pair in available if pair[1] is selected), None)
-        or min(available, key=lambda pair: abs(float(pair[1]["width_m"]) - width_m))
-    )
-    confidence = float(nearest["confidence"]) * (0.5 + 0.5 * agreement)
-    mad = float(nearest.get("mad_m") or 0.0)
-    # カメラ高さ h の仮定（≈15%）が最大の系統誤差。手法間の食い違いも足す。
-    uncertainty = max(mad, 0.15 * width_m) + spread / 2.0
     return {
-        "width_m": round(width_m, 2),
-        "uncertainty_m": round(uncertainty, 2),
-        "width_class": width_class(width_m),
-        "mad_m": round(mad, 2),
-        "rows": nearest.get("rows"),
-        "confidence": round(max(0.0, min(1.0, confidence)), 2),
-        "method": nearest_name,
-        "spread_m": round(spread, 2),
+        **_aggregate_width(available, prefer),
         "surface_m": surface_result.get("width_m"),
         "model_m": model_result.get("width_m"),
         "lines_m": (line_result or {}).get("width_m"),
@@ -651,24 +566,6 @@ def estimate_width(
 
 
 # ---------------------------------------------------------------- 頭上
-
-
-def _runs(mask_row: np.ndarray, *, max_gap: int = 2) -> list[tuple[int, int]]:
-    """True の連続区間。小さな穴は詰める。"""
-    idx = np.where(mask_row)[0]
-    if idx.size == 0:
-        return []
-    runs: list[tuple[int, int]] = []
-    start = prev = int(idx[0])
-    for value in idx[1:]:
-        value = int(value)
-        if value - prev <= max_gap + 1:
-            prev = value
-            continue
-        runs.append((start, prev))
-        start = prev = value
-    runs.append((start, prev))
-    return runs
 
 
 def detect_overhead(cam: Camera, rgb: np.ndarray, *, min_run_px: int = 55) -> dict:

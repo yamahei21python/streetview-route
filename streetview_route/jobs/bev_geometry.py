@@ -103,7 +103,8 @@ def expand_row(
     return walk(-1), walk(1)
 
 
-def runs(mask_row: np.ndarray, *, max_gap: int = 0) -> list[tuple[int, int]]:
+def runs(mask_row: np.ndarray, *, max_gap: int = 2) -> list[tuple[int, int]]:
+    """True の連続区間。max_gap までの穴は詰める（既定 2px）。"""
     idx = np.where(mask_row)[0]
     if idx.size == 0:
         return []
