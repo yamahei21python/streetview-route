@@ -107,10 +107,23 @@ export async function loadAudit(run) {
 }
 
 export async function loadRun(run, note) {
-  state.run = run;
+  const targetRun = run;
+  const changed = state.run !== targetRun;
+  state.run = targetRun;
+  if (changed) {
+    state.audit = null;
+    state.auditStarted = false;
+    state.acquireComplete = false;
+    if (auditTimer) {
+      clearInterval(auditTimer);
+      auditTimer = null;
+      if (el.auditAuto) el.auditAuto.disabled = false;
+    }
+  }
   // 道幅の取得を待たずに画像を出す（体感を優先）。
-  const auditPromise = loadAudit(run);
-  const manifest = await getManifest(run);
+  const auditPromise = loadAudit(targetRun);
+  const manifest = await getManifest(targetRun);
+  if (state.run !== targetRun) return;
   state.acquired = (manifest.items || [])
     .filter(function (item) {
       return item.status === "saved" && item.r2_key;
@@ -135,12 +148,13 @@ export async function loadRun(run, note) {
   renderAcquired();
   el.acquireStatus.textContent = "";
   state.audit = await auditPromise;
+  if (state.run !== targetRun) return;
   if (state.audit) {
     renderAcquired();
     updateWidthSummary();
   }
   if (state.auditStarted && auditWanted() && !state.audit) {
-    pollAudit(state.run);
+    pollAudit(targetRun);
   } else if (!state.auditStarted) {
     startAuditIfNeeded();
   }
@@ -168,6 +182,12 @@ export function pollAudit(run) {
   if (el.auditAuto) el.auditAuto.disabled = true;
   el.acquireStatus.textContent = "道幅を計算中（数分）…";
   auditTimer = setInterval(async function () {
+    if (state.run !== run) {
+      clearInterval(auditTimer);
+      auditTimer = null;
+      if (el.auditAuto) el.auditAuto.disabled = false;
+      return;
+    }
     if (Date.now() - started > 20 * 60 * 1000) {
       clearInterval(auditTimer);
       auditTimer = null;
@@ -176,7 +196,7 @@ export function pollAudit(run) {
       return;
     }
     const audit = await loadAudit(run);
-    if (!audit) return;
+    if (!audit || state.run !== run) return;
     clearInterval(auditTimer);
     auditTimer = null;
     state.audit = audit;

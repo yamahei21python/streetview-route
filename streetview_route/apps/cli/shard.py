@@ -95,12 +95,12 @@ def thumb_b64(content: bytes, *, size: int = 320, quality: int = 70) -> str | No
         return None
     try:
         image = Image.open(io.BytesIO(content)).convert("RGB")
-    except Exception:  # noqa: BLE001 - 壊れた画像はサムネイル無しで進む
+        image.thumbnail((size, size))
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=quality, optimize=True)
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:  # noqa: BLE001 - サムネイル失敗時は原寸表示へフォールバック
         return None
-    image.thumbnail((size, size))
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def store_image(client: httpx.Client, store_url: str, token: str, run_id: str, item: dict) -> dict:
